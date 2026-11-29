@@ -2,6 +2,7 @@
 
     python -m validation.campaign {list,run,slurm,status,merge,analyse} --scale S
         [--models a,b] [--threads N] [--force] [--root DIR] [--odsp PATH] [--conf FILE]
+    python -m validation.campaign timing [--quick] [--root DIR] [--odsp PATH]
 
 list     the runs of each model and the jobs they split into
 run      run the jobs not done yet on this machine (at most --threads threads at once),
@@ -10,6 +11,9 @@ slurm    write SLURM job arrays for the jobs not done yet (validation/slurm.conf
 status   jobs done, runs merged, models analysed
 merge    merge every run whose jobs are all done (skipping merges that are up to date)
 analyse  analyse every model whose runs are all merged, and write summary.csv/summary.md
+timing   single-thread throughput of every model and the rf-voter speed-up against rho, on
+         this machine only (otherwise idle; never through slurm): <root>/timing.csv,
+         timing_speedup.csv and timing.pdf/.png (validation/timing.py); never in summary.csv
 
 Results go to <root>/<scale>/ (default validation/results/<scale>/); run, slurm, merge and
 analyse append what they did, skipped or failed to <root>/<scale>/log.txt.
@@ -33,8 +37,9 @@ from types import ModuleType
 from . import models as models_pkg
 from .core import SCALES, Check, Job, Run, split
 from .report import write_summary
-from .runner import done_marker, is_done, is_merged, merge_run_reason, run_jobs
-from .slurm import DEFAULT_CONF, REPO, read_conf, write_arrays
+from .runner import done_marker, is_done, is_merged, is_stale, merge_run_reason, run_jobs
+from .slurm import DEFAULT_CONF, REPO, plan_arrays, read_conf, slurm_hours, write_arrays
+from .timing import run_timing
 
 DEFAULT_ROOT = REPO / "validation" / "results"
 DEFAULT_ODSP = REPO / "bin" / "odsp"
@@ -108,8 +113,10 @@ class Campaign:
             return
         jobs = self.all_jobs()
         todo = jobs if self.force else [j for j in jobs if not is_done(j)]
-        self.log("run", f"{len(todo)} job(s) to run, {len(jobs) - len(todo)} already done "
-                        f"(budget {self.threads} threads, odsp {self.odsp})")
+        stale = sum(is_stale(j) for j in todo)
+        changed = f" ({stale} with changed arguments)" if stale else ""
+        self.log("run", f"{len(todo)} job(s) to run{changed}, {len(jobs) - len(todo)} already "
+                        f"done (budget {self.threads} threads, odsp {self.odsp})")
         failed = run_jobs(todo, self.threads, self.odsp)
         for j in failed:
             self.fail("run", f"FAILED {j.model}/{j.run} job {j.prefix}: {_error_text(j)} "
@@ -162,9 +169,10 @@ class Campaign:
             self.log("analyse", f"analysed {p.model}: {len(checks)} check(s)")
             for c in checks:
                 if c.flagged:
-                    what = (f"not below -{c.tolerance_sigma:g} (one-sided check)" if c.one_sided
-                            else f"beyond the tolerance {c.tolerance_sigma:g}")
-                    self.log("analyse", f"  {c.check}: sigma = {c.sigma:+.2f} {what}")
+                    dof = "inf" if c.dof == float("inf") else f"{c.dof:g}"
+                    what = (f"one-sided p = {c.p:.2g} not below {c.p_threshold:.2g}"
+                            if c.one_sided else f"p = {c.p:.2g} below {c.p_threshold:.2g}")
+                    self.log("analyse", f"  {c.check}: sigma = {c.sigma:+.2f}, dof {dof}, {what}")
         checks = self.stored_checks()
         write_summary(checks, self.scale_root)
         self.log("analyse", f"summary: {len(checks)} check(s) -> {self.scale_root / 'summary.csv'}, "
@@ -195,6 +203,16 @@ class Campaign:
         scripts = write_arrays(todo, conf, out)
         self.log("slurm", f"{len(todo)} job(s) not done, {len(jobs) - len(todo)} done; wrote "
                           f"{len(scripts)} array(s) in {out}")
+        for a, s in zip(plan_arrays(todo, conf), scripts):
+            longest = "no estimate" if a.max_hours is None else f"longest {a.max_hours:.2g} h"
+            missing = f", {a.unestimated} without an estimate" if a.unestimated else ""
+            self.log("slurm", f"  {s.name}: {len(a.jobs)} job(s) x {a.threads} thread(s), class "
+                              f"{a.cls}, time {a.time}; estimated CPU-h {a.cpu_hours:.3g}, "
+                              f"{longest}{missing}")
+            if a.max_hours is not None and a.max_hours > slurm_hours(a.time):
+                self.log("slurm", f"  WARNING {s.name}: a job is estimated at {a.max_hours:.3g} h, "
+                                  f"over the time limit {a.time} (set time_long / long_hours "
+                                  "in the conf)")
         for s in scripts:
             self.log("slurm", f"  submit with: sbatch {s}")
         if scripts:
@@ -209,19 +227,40 @@ class Campaign:
             for r in p.runs:
                 jobs = p.jobs[r.name]
                 done = sum(is_done(j) for j in jobs)
+                stale = sum(is_stale(j) for j in jobs)
                 merged = ("merged" if is_merged(self.scale_root, p.model, r)
                           else "not merged" if done == len(jobs) else "")
-                print(f"  {r.name}: {done}/{len(jobs)} job(s) done{', ' + merged if merged else ''}")
+                print(f"  {r.name}: {done}/{len(jobs)} job(s) done"
+                      + (f", {stale} stale (arguments changed)" if stale else "")
+                      + (f", {merged}" if merged else ""))
 
     def list(self) -> None:
         for p in self.plans:
             print(f"{p.model}:")
+            cpu = 0.0
             for r in p.runs:
                 jobs = p.jobs[r.name]
-                print(f"  {r.name}: {len(jobs)} job(s) x {r.threads} thread(s); odsp "
+                est = _estimate_text(jobs)
+                cpu += sum((j.hours or 0.0) * j.threads for j in jobs)
+                print(f"  {r.name}: {len(jobs)} job(s) x {r.threads} thread(s){est}; odsp "
                       f"{shlex.join(r.args)} --seed {r.seed}")
+            print(f"  estimated {cpu:.3g} CPU-h")
         jobs = self.all_jobs()
-        print(f"{len(jobs)} job(s), {sum(j.threads for j in jobs)} thread-job(s)")
+        cpu = sum((j.hours or 0.0) * j.threads for j in jobs)
+        print(f"{len(jobs)} job(s), {sum(j.threads for j in jobs)} thread-job(s), estimated "
+              f"{cpu:.3g} CPU-h")
+
+
+def _estimate_text(jobs: Sequence[Job]) -> str:
+    """', ~a-b h per job' from the jobs' time estimates (and the worst case when it is
+    larger); '' when they have none."""
+    hours = [j.hours for j in jobs if j.hours is not None]
+    if not hours:
+        return ""
+    lo, hi = min(hours), max(hours)
+    text = f", ~{hi:.2g} h per job" if lo >= 0.9 * hi else f", ~{lo:.2g}-{hi:.2g} h per job"
+    worst = max((j.worst_hours for j in jobs if j.worst_hours is not None), default=hi)
+    return text + (f" (worst case {worst:.2g} h)" if worst > hi else "")
 
 
 def _error_text(job: Job) -> str:
@@ -242,9 +281,11 @@ def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="python -m validation.campaign",
                                 description="Run the ODSP validation campaign.",
                                 epilog="See validation/README.md.")
-    p.add_argument("stage", choices=("list", "run", "slurm", "status", "merge", "analyse"))
-    p.add_argument("--scale", required=True, choices=SCALES,
-                   help="smoke: seconds (tests); small: about an hour on one machine; full: cluster")
+    p.add_argument("stage", choices=("list", "run", "slurm", "status", "merge", "analyse",
+                                     "timing"))
+    p.add_argument("--scale", choices=SCALES,
+                   help="smoke: seconds (tests); small: about an hour on one machine; full: "
+                        "cluster (required by every stage but timing)")
     p.add_argument("--models", help="comma-separated model names (default: all)")
     p.add_argument("--threads", type=int, default=10,
                    help="local thread budget for run: jobs start while their threads fit [10]")
@@ -253,6 +294,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--root", default=str(DEFAULT_ROOT), help="results root [validation/results]")
     p.add_argument("--odsp", default=str(DEFAULT_ODSP), help="the odsp binary [bin/odsp]")
     p.add_argument("--conf", help="SLURM configuration [validation/slurm.conf]")
+    p.add_argument("--quick", action="store_true",
+                   help="timing: tiny sizes, seconds (a check of the stage, not timings)")
     return p
 
 
@@ -260,6 +303,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Run one stage; 0 when everything it attempted succeeded, 1 otherwise (2: usage)."""
     parser = _parser()
     args = parser.parse_args(argv)
+    os.environ.setdefault("MPLBACKEND", "Agg")      # figures are files, never windows
+    if args.stage == "timing":
+        # Local only and independent of the scale: one single-thread job at a time.
+        try:
+            run_timing(Path(args.root).resolve(), Path(args.odsp), quick=args.quick)
+        except (OSError, RuntimeError, ValueError) as e:
+            print(f"timing FAILED: {type(e).__name__}: {e}", file=sys.stderr)
+            return 1
+        return 0
+    if args.scale is None:
+        parser.error("the following arguments are required: --scale")
     if args.threads < 1:
         parser.error("--threads must be >= 1")
     registry = models_pkg.MODELS
@@ -272,7 +326,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         selected = {n: registry[n] for n in names}
     else:
         selected = dict(registry)
-    os.environ.setdefault("MPLBACKEND", "Agg")      # figures are files, never windows
     c = Campaign(args, selected)
     stage = args.stage
     reading = stage in ("list", "status")

@@ -32,10 +32,11 @@ small scale exercises the same pipeline as the full one.
 | `status`  | per run: jobs done, merged or not; per model: analysed or not |
 | `merge`   | join the jobs of every run whose jobs are all done into one output prefix |
 | `analyse` | analyse every model whose runs are all merged; write `summary.csv` and `summary.md` |
+| `timing`  | single-thread throughput of every model and the rf-voter speed-up, on this machine only (see [Timing](#timing)) |
 
 Options (every stage):
 
-- `--scale smoke|small|full` (required);
+- `--scale smoke|small|full` (required by every stage but `timing`);
 - `--models a,b` to restrict the stage to some models (default: all);
 - `--threads N`: the local thread budget of `run` (default 10). A job starts when the
   threads of the running jobs plus its own fit in the budget;
@@ -43,7 +44,8 @@ Options (every stage):
   done markers), `merge` and `run` re-merge runs that are up to date;
 - `--root DIR`: the results root (default `validation/results`);
 - `--odsp PATH`: the driver binary used by `run` (default `bin/odsp`);
-- `--conf FILE`: the SLURM configuration of `slurm` (default `validation/slurm.conf`).
+- `--conf FILE`: the SLURM configuration of `slurm` (default `validation/slurm.conf`);
+- `--quick`: `timing` at tiny sizes, in seconds (a check of the stage; its numbers mean nothing).
 
 The exit status is 0 when everything the stage attempted succeeded and 1 otherwise (a failed
 job, merge or analysis, or a model skipped because its runs are not ready).
@@ -170,6 +172,66 @@ Under `results/<scale>/` (not tracked by git):
 tolerance. A one-sided check (`Check.one_sided = "below"`, e.g. an exponent that must be
 negative where no value is predicted) passes only when σ is below minus its tolerance and is
 marked `!` otherwise; the table says "one-sided" next to its σ.
+
+## Timing
+
+```
+make -j10 bin/odsp
+python/.venv/bin/python -m validation.campaign timing
+```
+
+A separate stage, independent of the scale: run it on one **otherwise idle** machine, never
+on shared cluster nodes and never through `slurm` (other jobs, frequency scaling and
+virtualisation all change the numbers; drifts of up to 2x between runs were seen on a local
+virtual machine). Every job runs alone, single-threaded (`--threads 1`, `ODSP_MAX_THREADS=1`),
+so the stage uses one core, plus ~8% of another for the thread that polls the speed-up runs'
+time series (harmless on an idle multi-core machine; on a 1–2 vCPU machine it competes with
+the driver and slows the timed runs). It takes about 6.5 minutes on a 2025
+laptop core (Intel Core Ultra 7 265H): ~4 min of throughput and ~2.5 min of speed-up runs.
+
+- **Throughput**, `results/timing.csv`: sweeps per second of every model of the driver's
+  catalog, as in `benchmarks/run_benchmarks.sh` section I (`--task run --stop false`), at
+  N = 64² and 1000², on the 2D lattice or on the complete graph as the campaign runs each model
+  (column `graph`), with the campaign's parameters (column `options`): Ising and Potts at T_c,
+  majority vote at q_c, q-voter q = 3 at p_c, Deffuant and HK at their thresholds; HK both in
+  its default synchronous mode and in the ordered mode of the campaign's threshold runs (whose
+  large row is at N = 10⁴: an ordered sweep of the complete graph costs O(N²); both its rows
+  time the converged state). Each timing is wall(n + 1 sweeps) − wall(1 sweep), which removes
+  start-up, with n chosen for ~2–3 s; every row is timed once, then every row again (3 rounds;
+  9 and 5 for the short 64² voter and rf-voter rows), so a slow period shows up in the range
+  (`seconds_min`, `seconds_max`) instead of shifting one row. `cpu_seconds` is the child's CPU
+  time (equal to the wall time when nothing else competes), `load_1min` and `steal_seconds`
+  are sampled per row. `absorbed` rows (open markers in the figure) also time sweeps of the
+  absorbed state: at 64² majority rule, Sznajd, Deffuant and HK end absorbed or converged, so
+  quote the 1000² rows as active-state throughputs. The rf-voter's two rows are not a size
+  comparison: at 64² the run spans its direct and jump regimes, at 1000² it is in the direct
+  regime only. For the paper quote 2 significant figures with the range over the repeats
+  (column `quote`); the CSV keeps full precision.
+- **rf-voter speed-up**, `results/timing_speedup.csv`: the voter and the rejection-free voter
+  coarsening from a random state to consensus on a 128² lattice (5 seeds), timed in windows of
+  ~370 sweeps within each run (a thread polls the size of its time series file, which grows by
+  one ~8 KB buffer at a time) and binned by the active-link density ρ, separately for the
+  rf-voter's two regimes (column `regime`: direct, until its time series first differs from the
+  voter's with the same seed; jump, after that): the speed-up is the voter's seconds per sweep
+  over the rf-voter's in each bin, with a cluster-bootstrap error over seeds (`speedup_err`;
+  none with fewer than 5 windows or 2 seeds in the bin), the
+  range over seeds and the share of the time spent recording ρ (`record_share`, which biases
+  the lowest bins low). On the machine above the rf-voter is slower than the voter for
+  ρ ≳ 0.05, for two reasons: its direct regime takes ~30% more time per sweep than the voter
+  (bookkeeping; speed-up ≈ 0.77), and its jump regime, entered when ρ first dips below 0.1 and kept until ρ
+  exceeds 0.2, costs ~2x the voter on the long 2D plateau at ρ ~ 0.1–0.15 (speed-up ≈ 0.45);
+  below ρ ≈ 0.05 it wins, by about an order of magnitude as ρ → 0 just before consensus
+  (5–13 below ρ = 0.01; the lowest windows last only a few ms and come from few seeds, so these
+  bins carry ±30–50% per seed and get no `speedup_err`: quote them as an order of magnitude). `results/timing_runs/` keeps each run's windows.
+- **Figure** `results/timing.pdf/.png`: updates per second of every row, and the speed-up
+  against ρ in each regime.
+
+The `timing.csv` preamble records the ODSP version and commit, the compiler (from the binary)
+and the makefile's release flags (read from its text; make is not run), the CPU and its
+frequency governor, the date and the 1-minute load average before and after (near 0 before on
+an idle machine; the stage's own job adds up to ~1). Timings are stated, not compared with a
+prediction, and never enter `summary.csv`.
+`python -m validation.campaign timing --quick` checks the stage in seconds.
 
 ## Adding a model
 

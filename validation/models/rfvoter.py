@@ -15,7 +15,7 @@ from odspy.io import Table
 from odspy.plots.style import color, finish, new_fig
 
 from validation.analysis import P_THRESHOLD, ratio_check, save_figure, weighted_ratio
-from validation.core import Check, Run
+from validation.core import Check, Run, job_hours
 
 NAME = "rfvoter"
 
@@ -34,7 +34,9 @@ def runs(scale: str) -> list[Run]:
     # same decay time: a cap of 2 L^3 updates censors with probability ~e^-20
     args = ("--graph", "lattice", "--dims", str(L), "--task", "ensemble", "--replicas", str(R),
             "--time-unit", "updates", "--steps", str(2 * L ** 3))
-    return [Run(name, ("--model", model) + args, seed=SEED, threads=threads, block=block)
+    hours = job_hours(0.1 * L * L, L, block or R, threads)       # Run.hours: 0.1 L^2 sweeps
+    return [Run(name, ("--model", model) + args, seed=SEED, threads=threads, block=block,
+                hours=hours)
             for name, model in (("voter", "voter"), ("rfvoter", "rf-voter"))]
 
 

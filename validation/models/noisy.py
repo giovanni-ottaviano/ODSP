@@ -21,8 +21,8 @@ from odspy import error_bar_uncertainty, find_outputs
 from odspy.io import Table
 from odspy.plots.style import color, finish, new_fig
 
-from validation.analysis import ratio_check, save_figure, weighted_ratio
-from validation.core import Check, Run
+from validation.analysis import chains_dof, ratio_check, save_figure, weighted_ratio
+from validation.core import Check, Run, job_hours
 from validation.theory import noisy_voter_rates, stationary_distribution
 
 NAME = "noisy"
@@ -65,7 +65,8 @@ def runs(scale: str) -> list[Run]:
                         "--burn-in", str(burn), "--samples", str(samples),
                         "--interval", str(interval), "--replicas", str(chains),
                         "--bins", str(N + 1)),
-                       seed=SEEDS[eps], threads=threads))
+                       seed=SEEDS[eps], threads=threads,
+                       hours=job_hours(burn + samples * interval, N, chains, threads)))
     return out
 
 
@@ -164,6 +165,7 @@ def analyse(scale: str, data: Path, figures: Path) -> list[Check]:
                                  "over noise N = " + ", ".join(f"{e:g}" for e in NOISE_N),
                         sizes=f"N={N} (complete)",
                         statistics=f"{chains} chains x {points[0]['samples']} samples per noise; "
-                                   "leave-one-chain-out jackknife",
-                        warnings=warns, report_consistency=True,
+                                   "leave-one-chain-out jackknife, Student-t dof = chains - 1 = "
+                                   f"{chains_dof(chains):g}",
+                        warnings=warns, report_consistency=True, dof=chains_dof(chains),
                         figure=save_figure(fig, figures, name))]

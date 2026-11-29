@@ -4,6 +4,7 @@ arrays, summary) on the fake voter model of fake_model.py."""
 from __future__ import annotations
 
 import csv
+import math
 import os
 import stat
 import subprocess
@@ -144,6 +145,7 @@ CONF = {"partition": "short", "account": "proj42", "time": "01:00:00", "mem": "2
 
 
 def test_slurm_arrays(tmp_path, odsp_bin, models):
+    from validation.runner import job_key
     sweep = Run("a", ("--model", "voter", "--graph", "complete", "--task", "ensemble",
                       "--replicas", "2", "--sweep", "n=10,20,30"), seed=1)
     ens = Run("b", ("--model", "voter", "--graph", "complete", "--n", "20", "--task", "ensemble",
@@ -165,8 +167,9 @@ def test_slurm_arrays(tmp_path, odsp_bin, models):
         script = (out / f"array_t{t}.sbatch").read_text()
         for line, j in zip(lines, js):
             # done-guard, then the job from the repository, marked done on success
-            assert line.startswith(f"[ -e {j.prefix}.done ] || {{ cd ") and " && bin/odsp " in line
-            assert line.endswith(f"&& touch {j.prefix}.done; }}")
+            assert line.startswith(f'[ "$(head -n 1 {j.prefix}.done 2>/dev/null)" = '
+                                   f'{job_key(j)} ] || {{ cd ') and " && bin/odsp " in line
+            assert f"> {j.prefix}.done; }}" in line
             assert line in script.splitlines()      # the script carries its own job list
     with pytest.raises(FileNotFoundError, match="slurm.conf.example"):
         read_conf(tmp_path / "missing.conf")
@@ -191,12 +194,13 @@ def resolve(script: Path, task: int | None) -> tuple[int, str]:
 
 
 def test_slurm_chunks_and_stable_scripts(tmp_path):
+    from validation.runner import job_key, write_marker
     run = Run("s", ("--model", "voter", "--graph", "complete", "--task", "ensemble",
                     "--replicas", "2", "--sweep", "n=10,11,12,13,14,15,16"), seed=1)
     jobs = split("m", run, tmp_path / "res")
     for j in jobs:                      # done: the scripts only print what they would run
         j.prefix.parent.mkdir(parents=True, exist_ok=True)
-        Path(f"{j.prefix}.done").touch()
+        write_marker(j)
     conf = dict(CONF, max_array_size="3", setup="")
     out = tmp_path / "slurm"
     scripts = write_arrays(jobs, conf, out)
@@ -215,7 +219,8 @@ def test_slurm_chunks_and_stable_scripts(tmp_path):
         assert resolve(s, 0)[0] != 0
         assert resolve(s, None)[0] != 0         # not an array task
     lines = [l for ls in resolved.values() for l in ls]
-    expected = [f"[ -e {j.prefix}.done ] || {{ cd " for j in jobs]
+    expected = [f'[ "$(head -n 1 {j.prefix}.done 2>/dev/null)" = {job_key(j)} ] || {{ cd '
+                for j in jobs]
     assert len(lines) == len(jobs) and all(l.startswith(e) for l, e in zip(lines, expected))
     # a later call (fewer jobs left) must not change what the submitted scripts run: sbatch
     # keeps a copy of the script, so the copy taken now must still resolve the same way
@@ -291,8 +296,379 @@ def test_one_sided_checks(tmp_path):
     write_summary([passed, failed, two], tmp_path)
     rows = {r["check"]: r for r in summary_rows(tmp_path)}
     assert rows[passed.check]["one_sided"] == "below" and rows[two.check]["one_sided"] == ""
-    md = {l.split("|")[2].strip(): l for l in (tmp_path / "summary.md").read_text().splitlines()
-          if l.startswith("| m |")}
-    assert "one-sided" in md[passed.check] and " !" not in md[passed.check]
-    assert "one-sided" in md[failed.check] and " !" in md[failed.check]
-    assert "one-sided" not in md[two.check] and " !" in md[two.check]
+    main, _, qualitative = (tmp_path / "summary.md").read_text().partition(
+        "## Qualitative (one-sided) checks")
+    md = {l.split("|")[2].strip(): l for l in qualitative.splitlines() if l.startswith("| m |")}
+    assert set(md) == {passed.check, failed.check}               # the one-sided block
+    assert " !" not in md[passed.check] and " !" in md[failed.check]
+    two_row = next(l for l in main.splitlines() if l.startswith(f"| m | {two.check} |"))
+    assert " !" in two_row
+
+
+# --- R16: Student-t significance --------------------------------------------------------------
+
+def check(measured: float, *, error: float = 1.0, dof: float | None = None,
+          one_sided: str | None = None, name: str | None = None) -> Check:
+    extra = {} if dof is None else {"dof": dof}
+    return Check(model="m", check=name or f"m.x{measured}_{dof}_{one_sided}", quantity="x",
+                 measured=measured, error=error, predicted=0.0, predicted_error=0.0, source="src",
+                 sizes="L=8", statistics="-", one_sided=one_sided, **extra)
+
+
+def test_student_t_p_value_and_flag():
+    from scipy import stats
+    # default: Gaussian errors (binomial / many replicas), dof = infinity
+    c = check(2.5)
+    assert c.dof == float("inf")
+    assert c.p == pytest.approx(2 * stats.norm.sf(2.5))
+    assert c.p_threshold == pytest.approx(2 * stats.norm.sf(3.0))          # 0.0027
+    assert c.p_threshold == pytest.approx(0.0027, abs=1e-4)
+    assert not c.flagged
+    # 3.18 sigma: flagged as Gaussian, not with the 7 dof of 8 chains (t7: p ~ 0.016)
+    assert check(3.18).flagged
+    t = check(3.18, dof=7)
+    assert t.p == pytest.approx(2 * stats.t.sf(3.18, 7))
+    assert t.p > t.p_threshold and not t.flagged
+    assert check(-6.0, dof=7).flagged                                       # p ~ 5e-4
+    assert check(0.0, dof=7).p == pytest.approx(1.0)
+    with pytest.raises(ValueError, match="dof"):
+        check(1.0, dof=0)
+    # one-sided ("below"): H0 measured >= predicted, p = P(T <= sigma), flagged when not small
+    o = check(-8.0, one_sided="below")
+    assert o.p == pytest.approx(stats.norm.cdf(-8.0)) and not o.flagged
+    assert o.p_threshold == pytest.approx(stats.norm.sf(3.0))              # 0.00135
+    assert check(-2.5, one_sided="below").flagged
+    assert check(1.0, one_sided="below").flagged
+    w = check(-4.0, dof=5, one_sided="below")
+    assert w.p == pytest.approx(stats.t.cdf(-4.0, 5)) and w.flagged        # p ~ 0.005
+    # the tolerance keeps its meaning: the Gaussian-equivalent sigma of the threshold
+    loose = Check(**{**check(3.5).__dict__, "tolerance_sigma": 4.0})
+    assert loose.p_threshold == pytest.approx(2 * stats.norm.sf(4.0)) and not loose.flagged
+
+
+def test_summary_dof_p_and_one_sided_block(tmp_path):
+    rows_in = [check(3.18, name="m.gauss"), check(3.18, dof=7, name="m.chains"),
+               check(-8.0, one_sided="below", name="m.below_ok"),
+               check(-1.0, dof=9, one_sided="below", name="m.below_bad")]
+    write_summary(rows_in, tmp_path)
+    rows = {r["check"]: r for r in summary_rows(tmp_path)}
+    assert set(rows) == {c.check for c in rows_in}
+    assert rows["m.gauss"]["dof"] == "inf" and float(rows["m.chains"]["dof"]) == 7
+    for c in rows_in:
+        assert float(rows[c.check]["p"]) == pytest.approx(c.p)
+    text = (tmp_path / "summary.md").read_text()
+    main, _, qualitative = text.partition("## Qualitative (one-sided) checks")
+    assert qualitative, "no separate block for the one-sided checks"
+    # the caption explains sigma, dof, p and the threshold
+    for needle in ("dof", "Student", "p <", "0.0027"):
+        assert needle in main, needle
+    head = next(l for l in main.splitlines() if l.startswith("| model"))
+    assert "| dof |" in head and "| p |" in head
+
+    def row(block: str, name: str) -> str:
+        return next(l for l in block.splitlines() if l.startswith(f"| m | {name} |"))
+
+    assert " !" in row(main, "m.gauss") and " !" not in row(main, "m.chains")
+    assert "| 7 |" in row(main, "m.chains") and "| ∞ |" in row(main, "m.gauss")
+    assert "m.below_ok" not in main and "m.below_bad" not in main
+    assert "m.gauss" not in qualitative
+    qhead = next(l for l in qualitative.splitlines() if l.startswith("| model"))
+    assert "one-sided p" in qhead and "| dof |" in qhead
+    assert " !" in row(qualitative, "m.below_bad") and " !" not in row(qualitative, "m.below_ok")
+    assert "| 9 |" in row(qualitative, "m.below_bad")
+    assert "H0" in qualitative
+
+
+def test_stored_checks_keep_dof(tmp_path, odsp_bin, models):
+    models(fake_model)
+    assert run_campaign("run", tmp_path, odsp_bin) == 0
+    (row,) = summary_rows(tmp_path / "smoke")
+    assert row["dof"] == "inf" and 0 <= float(row["p"]) <= 1
+
+
+# --- done markers record the job's arguments ---------------------------------------------------
+
+def test_done_marker_records_the_arguments(tmp_path, odsp_bin, models, capsys):
+    from validation.runner import done_marker, is_stale, job_key, wall_seconds
+    models(fake_model)
+    assert run_campaign("run", tmp_path, odsp_bin) == 0
+    scale_root = tmp_path / "smoke"
+    jobs = [j for r in fake_model.runs("smoke") for j in split("fake", r, scale_root)]
+    for j in jobs:
+        lines = done_marker(j).read_text().splitlines()
+        assert lines[0] == job_key(j)
+        assert lines[2].startswith("wall_seconds ") and float(lines[2].split()[1]) >= 0
+        assert is_done(j) and not is_stale(j)
+    assert all(wall_seconds(j) is not None for j in jobs)
+    # the key covers the arguments, not where the results live (--csv)
+    moved = split("fake", fake_model.runs("smoke")[0], tmp_path / "elsewhere")[0]
+    assert job_key(moved) == job_key(jobs[0])
+    changed = Run("sweep", fake_model.runs("smoke")[0].args, seed=99)
+    assert job_key(split("fake", changed, scale_root)[0]) != job_key(jobs[0])
+    # a marker without the key (an older campaign) or with another key is stale, not done
+    done_marker(jobs[0]).write_text("")
+    assert not is_done(jobs[0]) and is_stale(jobs[0])
+    # a model whose run arguments changed: those jobs rerun, `status` shows them as stale
+    edited = fake_model.make_model("fake")
+    base = edited.runs
+
+    def runs(scale: str) -> list[Run]:
+        out = base(scale)
+        return [Run(r.name, r.args, seed=7, threads=r.threads, block=r.block)
+                if r.name == "sweep" else r for r in out]
+
+    edited.runs = runs
+    models(edited)
+    capsys.readouterr()
+    assert run_campaign("status", tmp_path, odsp_bin) == 0
+    out = capsys.readouterr().out
+    assert "sweep: 0/3 job(s) done, 3 stale (arguments changed, or marker written before job keys)" in out
+    assert "ens: 3/3 job(s) done" in out
+    assert run_campaign("run", tmp_path, odsp_bin) == 0
+    log = (scale_root / "log.txt").read_text().splitlines()
+    assert any("3 job(s) to run (3 stale), 3 already done" in l for l in log)
+    new = split("fake", runs("smoke")[0], scale_root)
+    assert all(is_done(j) for j in new)
+
+
+def test_slurm_job_line_writes_the_key(tmp_path, odsp_bin):
+    from validation.runner import is_done, job_key, wall_seconds
+    from validation.slurm import job_line
+    run = Run("s", ("--model", "voter", "--graph", "complete", "--task", "ensemble",
+                    "--replicas", "2", "--n", "10"), seed=1)
+    (job,) = split("m", run, tmp_path)
+    job.prefix.parent.mkdir(parents=True)
+    line = job_line(job)
+    assert job_key(job) in line
+    subprocess.run(["bash", "-c", line], check=True, capture_output=True)
+    assert is_done(job) and wall_seconds(job) is not None     # as the local runner writes it
+    first = Path(f"{job.prefix}.done").stat().st_mtime_ns
+    subprocess.run(["bash", "-c", line], check=True, capture_output=True)   # done: skipped
+    assert Path(f"{job.prefix}.done").stat().st_mtime_ns == first
+
+
+# --- SLURM time classes ------------------------------------------------------------------------
+
+def test_slurm_time_parsing():
+    from validation.slurm import slurm_hours
+    assert slurm_hours("90") == pytest.approx(1.5)                 # minutes
+    assert slurm_hours("30:00") == pytest.approx(0.5)              # minutes:seconds
+    assert slurm_hours("04:00:00") == pytest.approx(4.0)
+    assert slurm_hours("2-00:00:00") == pytest.approx(48.0)
+    assert slurm_hours("1-12") == pytest.approx(36.0)              # days-hours
+    assert slurm_hours("1-01:30") == pytest.approx(25.5)           # days-hours:minutes
+    assert slurm_hours("UNLIMITED") == float("inf")
+    for bad in ("", "abc", "1:2:3:4", "-5", "1-"):
+        with pytest.raises(ValueError):
+            slurm_hours(bad)
+
+
+def test_run_hours_per_point():
+    run = Run("s", ("--model", "voter", "--graph", "complete", "--task", "ensemble",
+                    "--replicas", "4", "--sweep", "n=10,20,30"), seed=1, block=2,
+              hours=(0.1, 0.2, 3.0), worst_hours=5.0)
+    jobs = split("m", run, Path("/tmp/x"))
+    assert [j.hours for j in jobs] == [0.1, 0.1, 0.2, 0.2, 3.0, 3.0]
+    assert all(j.worst_hours == 5.0 for j in jobs)
+    one = split("m", Run("t", run.args, seed=1, hours=0.5), Path("/tmp/x"))
+    assert [(j.hours, j.worst_hours) for j in one] == [(0.5, 0.5)] * 3
+    none = split("m", Run("u", run.args, seed=1), Path("/tmp/x"))
+    assert all(j.hours is None and j.worst_hours is None for j in none)
+    with pytest.raises(ValueError, match="hours"):
+        split("m", Run("v", run.args, seed=1, hours=(0.1, 0.2)), Path("/tmp/x"))
+
+
+def test_slurm_time_classes(tmp_path, odsp_bin, models):
+    from validation.slurm import job_class
+    short = Run("a", ("--model", "voter", "--graph", "complete", "--task", "ensemble",
+                      "--replicas", "2", "--sweep", "n=10,20,30"), seed=1, hours=0.2)
+    mixed = Run("b", ("--model", "voter", "--graph", "complete", "--task", "ensemble",
+                      "--replicas", "2", "--sweep", "n=10,20"), seed=2, threads=4,
+                hours=(0.5, 3.0))
+    tail = Run("c", ("--model", "voter", "--graph", "complete", "--n", "20", "--task",
+                     "ensemble", "--replicas", "4"), seed=3, threads=4, block=2, hours=0.3,
+               worst_hours=6.0)
+    unknown = Run("d", ("--model", "voter", "--graph", "complete", "--n", "20", "--task",
+                        "ensemble", "--replicas", "2"), seed=4)
+    jobs = [j for r in (short, mixed, tail, unknown) for j in split("m", r, tmp_path)]
+    conf = dict(CONF, time="04:00:00", time_long="2-00:00:00", long_hours="1")
+    # the class follows the worst-case estimate when there is one, else the expected one;
+    # a job without an estimate is in the default class
+    assert [job_class(j, conf) for j in jobs] == (["default"] * 3 + ["default", "long"]
+                                                  + ["long"] * 2 + ["default"])
+    out = tmp_path / "slurm"
+    scripts = write_arrays(jobs, conf, out)
+    assert sorted(p.name for p in scripts) == ["array_long_t4.sbatch", "array_t1.sbatch",
+                                               "array_t4.sbatch"]
+    longs = (out / "array_long_t4.sbatch").read_text()
+    assert "--time=2-00:00:00" in longs and "--array=1-3%50" in longs
+    assert "--job-name=odsp-long-t4" in longs
+    assert len((out / "jobs_long_t4.txt").read_text().splitlines()) == 3
+    assert "--time=04:00:00" in (out / "array_t4.sbatch").read_text()
+    assert len((out / "jobs_t1.txt").read_text().splitlines()) == 4
+    # without time_long every job is in the default class (one limit for all, as before)
+    plain = dict(CONF)
+    assert all(job_class(j, plain) == "default" for j in jobs)
+    assert sorted(p.name for p in write_arrays(jobs, plain, out)) == ["array_t1.sbatch",
+                                                                       "array_t4.sbatch"]
+    assert not (out / "array_long_t4.sbatch").exists()          # an earlier call's arrays go
+    # read_conf: time_long and long_hours are optional, checked when given
+    path = tmp_path / "c.conf"
+    path.write_text("".join(f"{k} = {v}\n" for k, v in conf.items()))
+    assert read_conf(path)["time_long"] == "2-00:00:00"
+    path.write_text("".join(f"{k} = {v}\n" for k, v in dict(conf, long_hours="x").items()))
+    with pytest.raises(ValueError, match="long_hours"):
+        read_conf(path)
+    path.write_text("".join(f"{k} = {v}\n" for k, v in dict(conf, time_long="soon").items()))
+    with pytest.raises(ValueError, match="time_long"):
+        read_conf(path)
+    # the command reports per array: class, jobs, threads, limit and the estimated CPU-h, and
+    # warns when an estimate exceeds its class's limit
+    fake = fake_model.make_model("fake")
+    fake.runs = lambda scale: [short, tail, Run("e", unknown.args, seed=5, hours=60.0)]
+    models(fake)
+    path.write_text("".join(f"{k} = {v}\n" for k, v in conf.items()))
+    assert run_campaign("slurm", tmp_path, odsp_bin, "--conf", str(path)) == 0
+    log = (tmp_path / "smoke" / "log.txt").read_text()
+    assert "array_long_t4.sbatch: 2 job(s) x 4 thread(s), class long, time 2-00:00:00" in log
+    assert "array_t1.sbatch: 3 job(s) x 1 thread(s), class default, time 04:00:00" in log
+    warning = log.split("WARNING", 1)[1].splitlines()[0]          # 60 h > 2 days
+    assert "array_long_t1.sbatch" in warning and "60" in warning
+    assert "estimated CPU-h" in log
+
+
+# --- R17: every crossing / threshold row carries the drift and the residual-shift caveat ------
+
+def test_crossing_rows_are_audited_in_every_smoke_test():
+    """Every crossing row is named in smoke.CROSSING_CHECKS (run_smoke asserts the drift and
+    the caveat on each), and every one of them is a check of some model's smoke test."""
+    import importlib
+    from .smoke import CROSSING_CHECKS
+    assert set(CROSSING_CHECKS) == {"ising.tc", "potts.tc", "mv.qc", "qvoter.pc_q3",
+                                    "qvoter.pc_q4", "deffuant.threshold", "hk.threshold",
+                                    "majority.stripes", "ising.binder", "mv.binder"}
+    named = set()
+    for mod in ("ising", "potts", "majorityvote", "qvoter", "boundedconfidence", "majority"):
+        m = importlib.import_module(f"validation.tests.test_models_{mod}")
+        named |= set(getattr(m, "CHECKS", []))
+    assert set(CROSSING_CHECKS) <= named
+
+
+def test_crossing_rows_in_the_small_summary():
+    """The R17 audit on the small-scale summary, when one exists (it is not tracked)."""
+    from validation.campaign import DEFAULT_ROOT
+    from .smoke import CROSSING_CHECKS, assert_crossing_row, is_crossing_quantity
+    path = DEFAULT_ROOT / "small" / "summary.csv"
+    if not path.exists():
+        pytest.skip("no small-scale summary (run the small scale first)")
+    rows = {r["check"]: r for r in summary_rows(path.parent)}
+    missing = [c for c in CROSSING_CHECKS if c not in rows]
+    assert not missing, f"crossing rows missing from {path}: {missing}"
+    # every row whose quantity is a crossing or a threshold is in the list (the list is not
+    # just checked against itself), and each carries the drift and the caveat
+    found = {name for name, r in rows.items() if is_crossing_quantity(r)}
+    assert found == set(CROSSING_CHECKS), found ^ set(CROSSING_CHECKS)
+    for name in CROSSING_CHECKS:
+        assert_crossing_row(rows[name])
+
+
+def test_full_scale_estimates():
+    """Every full-scale run carries the model's estimate of its jobs' wall time (Run.hours),
+    and the jobs over an hour (the long class of slurm.conf.example) are the known ones: the
+    finite-size-scaling points at the largest sizes, the L = 256 stripe blocks (worst case: a
+    replica that runs to the step cap) and the voter's largest sizes (at the conservative
+    UPDATE_RATE; the small run measured the voter at ~0.5x its estimate)."""
+    long_runs = set()
+    for name, mod in validation.models.MODELS.items():
+        for r in mod.runs("full"):
+            jobs = split(name, r, Path("/tmp/x"))
+            assert all(j.hours is not None and j.hours > 0 for j in jobs), f"{name}/{r.name}"
+            if max(j.worst_hours for j in jobs) > 1.0:
+                long_runs.add(f"{name}/{r.name}")
+    assert long_runs == {"ising/fss_L256", "potts/fss_L192", "mv/fss_L256",
+                         "majority/stripes_L256", "voter/lattice_1d", "voter/lattice_2d",
+                         "voter/lattice_3d", "voter/ba"}
+
+
+# --- fix round 1 -------------------------------------------------------------------------------
+
+def test_caption_states_r16a_and_derived_levels(tmp_path):
+    rows = [check(1.0, dof=7, name="m.a"), check(0.5, dof=15, name="m.b"), check(0.2, name="m.c")]
+    write_summary(rows, tmp_path)
+    text = (tmp_path / "summary.md").read_text()
+    caption = text.split("| model", 1)[0]
+    # R16a stated accurately: scaled fits take the fit's residual dof
+    assert "√(χ²/ν)" in caption and "min" in caption
+    assert "kept (conservatively)" not in caption
+    # the |sigma| of the threshold for each dof present, derived (t7: 4.53, t15: 3.59)
+    assert "7 dof: |σ| > 4.53" in caption and "15 dof: |σ| > 3.59" in caption
+    assert "a few p near 0.01" not in caption
+    assert "below 0.05" in caption and "independent" in caption
+
+
+def test_nan_two_sided_row_is_flagged():
+    nan = Check(model="m", check="m.n", quantity="x", measured=math.nan, error=1.0, predicted=0.0,
+                predicted_error=0.0, source="s", sizes="", statistics="")
+    assert nan.flagged
+    inf = Check(model="m", check="m.i", quantity="x", measured=1.0, error=0.0, predicted=0.0,
+                predicted_error=0.0, source="s", sizes="", statistics="")
+    assert inf.flagged                                   # sigma = inf, p = 0
+
+
+def test_slurm_job_line_removes_the_old_marker(tmp_path, odsp_bin):
+    from validation.runner import is_done, job_key
+    from validation.slurm import job_line
+    run = Run("s", ("--model", "voter", "--graph", "complete", "--task", "ensemble",
+                    "--replicas", "2", "--n", "10", "--bogus-option", "1"), seed=1)
+    (job,) = split("m", run, tmp_path)
+    job.prefix.parent.mkdir(parents=True)
+    done = Path(f"{job.prefix}.done")
+    done.write_text("sha256:old\n")                       # a stale marker from other arguments
+    line = job_line(job)
+    assert f"rm -f {done}" in line and line.index("rm -f") < line.index("t0=$SECONDS")
+    p = subprocess.run(["bash", "-c", line], capture_output=True)
+    assert p.returncode != 0 and not done.exists()        # failed rerun: no stale marker left
+    assert not is_done(job) and job_key(job) in line
+
+
+def test_long_hours_without_time_long_warns(tmp_path):
+    path = tmp_path / "c.conf"
+    path.write_text("".join(f"{k} = {v}\n" for k, v in dict(CONF, long_hours="2").items()))
+    with pytest.warns(UserWarning, match="time_long"):
+        read_conf(path)
+
+
+def test_stale_wording_in_the_run_log(tmp_path, odsp_bin, models):
+    from validation.runner import done_marker
+    models(fake_model)
+    assert run_campaign("run", tmp_path, odsp_bin) == 0
+    job = split("fake", fake_model.runs("smoke")[0], tmp_path / "smoke")[0]
+    done_marker(job).write_text("")                       # a pre-key marker
+    assert run_campaign("run", tmp_path, odsp_bin) == 0
+    log = (tmp_path / "smoke" / "log.txt").read_text()
+    assert "1 job(s) to run (1 stale), " in log and "changed arguments" not in log
+
+
+def test_crossing_quantity_rule():
+    """The rule that finds crossing / threshold rows from their quantity text (smoke.py), on
+    the quantity texts the models write."""
+    from .smoke import assert_crossing_row, is_crossing_quantity
+
+    def q(text: str) -> dict[str, str]:
+        return {"quantity": text}
+
+    for text in ("T_c from the Binder crossing of L = 32 and 64",
+                 "Binder cumulant U = 1 - <m^4>/(3 <m^2>^2) at the crossing of L = 32 and 64",
+                 "eps where P(complete consensus) = 1/2 at the largest N (every opinion ...)",
+                 "fraction of replicas frozen into flat stripes at the largest L, from ..."):
+        assert is_crossing_quantity(q(text)), text
+    for text in ("P(+1 consensus) from exactly N/2 nodes at +1, largest L",
+                 "mean number of major clusters (more than eps N agents) at eps = 0.1938, "
+                 "largest N", "1/nu from |dU/dT| at the exact T_c ~ L^(1/nu)"):
+        assert not is_crossing_quantity(q(text)), text
+    # the drift marker must be the rows' drift statement, not any use of the word
+    row = {"check": "x.tc", "warnings": "no drift shown; a residual finite-size shift may remain"}
+    with pytest.raises(AssertionError, match="drift"):
+        assert_crossing_row(row)
+    assert_crossing_row({"check": "x.tc", "warnings": "threshold at every N (drift): N=1 0.2; "
+                                                     "a residual finite-size shift may remain"})

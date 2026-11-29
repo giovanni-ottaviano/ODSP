@@ -8,7 +8,7 @@ import numpy as np
 from validation.core import _value
 from validation.models import MODELS
 
-from .smoke import run_smoke
+from .smoke import expected_dof, run_smoke
 
 CHECKS = ["sznajd.complete_exit", "sznajd.lattice_step", "sznajd.lattice_half"]
 
@@ -23,8 +23,10 @@ def test_sznajd_smoke(tmp_path, odsp_bin):
     assert "replaces" in c["warnings"] and "step at 1/2" in c["warnings"]
     s = by["sznajd.lattice_step"]
     assert float(s["predicted"]) == 0.0 and s["source"] == "sznajd_lattice"
-    assert s["one_sided"] == "below"                        # passes when b < 0 by 3 errors
-    assert float(s["tolerance_sigma"]) == 3.0
+    assert s["one_sided"] == "below"           # passes when the one-sided p < 0.00135
+    assert float(s["tolerance_sigma"]) == 3.0                    # binomial errors (R16), the
+    assert float(s["dof"]) == expected_dof(s, float("inf"))      # fit's nu when scaled (R16a)
+    assert "one-sided p" in s["warnings"] and "by 3 errors" not in s["warnings"]
     assert "one-sided" in s["quantity"]
     assert "(fit L >= 12)" in s["sizes"]                    # R12: all sizes but the smallest
     assert "fit over all sizes (L >= 8)" in s["warnings"]

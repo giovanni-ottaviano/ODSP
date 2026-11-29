@@ -616,6 +616,53 @@ statistics helpers) and statistical tests against exact results:
 
 Statistical tests use fixed seeds and tolerances of about 4 standard errors.
 
+## Validation campaign
+
+`validation/` runs every model against published theory, at production scale on
+a SLURM cluster or at small scale on one machine, and writes one table row and
+one figure per check (`validation/README.md` has the details).
+
+What it checks (44 rows):
+
+- **Voter**: exact consensus time and exit probability on the complete graph;
+  consensus-time scaling on 1D, 2D and 3D tori (with the exact torus meeting
+  time) and Barabási–Albert networks; the active-link density ρ(t) in 2D.
+  The rejection-free voter against the plain one (same statistics).
+- **Noisy, nonlinear and q-voter** on the complete graph against their exact
+  birth–death chains; the q-voter p_c from Binder crossings against mean field.
+- **2D Ising, 3-state Potts and the majority-vote model**: finite-size scaling
+  from Binder crossings, slopes, susceptibilities and order parameters (T_c,
+  U*, 1/ν, γ/ν, β/ν, a data collapse for Ising); Onsager's energy and
+  magnetization; the majority vote's q_c (Yu 2017) and Ising-class exponents.
+- **Majority rule at T = 0**: the frozen-stripe probability (Barros, Krapivsky
+  & Redner) and coarsening ℓ ∼ t^½. **Sznajd**: the exact exit probability on
+  the complete graph and the sharpening of the step on the square lattice.
+- **Deffuant and Hegselmann–Krause** on the complete graph: consensus
+  thresholds and cluster counts (Ben-Naim, Krapivsky & Redner; Fortunato;
+  Blondel, Hendrickx & Tsitsiklis).
+
+Each row gives the measured value with its error, the prediction with its
+source (`validation/theory.py`, `CITATIONS`), σ, the degrees of freedom of the
+error and the Student-t p-value; rows with p < 0.0027 (the Gaussian 3σ level)
+are flagged. Inequalities with no predicted value are listed apart.
+
+```
+make -j10 bin/odsp
+python/.venv/bin/python -m validation.campaign run --scale small --threads 10   # ~45 min at 10 threads
+cp validation/slurm.conf.example validation/slurm.conf                         # edit for the cluster
+python/.venv/bin/python -m validation.campaign slurm --scale full               # then sbatch each array
+python/.venv/bin/python -m validation.campaign merge --scale full
+python/.venv/bin/python -m validation.campaign analyse --scale full
+```
+
+The full scale is about 3700 CPU-h by the models' (conservative) estimates;
+`campaign list --scale full` prints them per run. Results go to
+`validation/results/<scale>/` (not tracked by git): `summary.md` and
+`summary.csv`, one figure per check in `figures/`, and `log.txt`.
+`campaign timing` measures single-thread throughput on an idle machine.
+`pytest validation/tests -q` runs the whole pipeline at smoke scale in about
+two minutes (about 1 min 45 s measured on a 12-core VM, in two pieces of 85 s and 19 s).
+
 ## Benchmarks
 
 `benchmarks/` reproduces published results at research-scale sizes, beyond

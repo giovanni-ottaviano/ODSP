@@ -1,12 +1,16 @@
 """Run jobs on this machine within a thread budget, and merge each run's finished jobs.
 
-A job is done when its `<prefix>.done` marker exists: the runner writes it only after odsp
-exits with 0, so a job killed or failed midway is simply run again (its partial outputs are
-removed first). The driver's output and messages for each job go to `<prefix>.log`.
+A job is done when its `<prefix>.done` marker holds the job's key (job_key: a hash of its
+arguments): the runner writes it only after odsp exits with 0, so a job killed or failed
+midway is simply run again (its partial outputs are removed first), and a job whose arguments
+changed since its marker was written (a model's settings edited) is stale, i.e. not done, and
+runs again too. The driver's output and messages for each job go to `<prefix>.log`.
 """
 
 from __future__ import annotations
 
+import hashlib
+import shlex
 import subprocess
 import time
 from collections.abc import Sequence
@@ -16,7 +20,7 @@ from odspy import InputError
 from odspy.io import SUFFIXES
 from odspy.merge import merge
 
-from .core import Job, Run, merged_prefix, split
+from .core import Job, Run, _without, merged_prefix, split
 
 _POLL = 0.05    # seconds between checks of the running jobs
 
@@ -25,9 +29,56 @@ def done_marker(job: Job) -> Path:
     return Path(f"{job.prefix}.done")
 
 
+def job_key(job: Job) -> str:
+    """The key a job's done marker records: 'sha256:' and the SHA-256 of its odsp arguments
+    without --csv (the output prefix says where the results live, not what was run, so a moved
+    results root keeps its jobs done)."""
+    args = _without(job.args, "--csv")
+    return "sha256:" + hashlib.sha256("\0".join(args).encode("utf-8")).hexdigest()
+
+
+def _marker_key(job: Job) -> str | None:
+    """The first line of the job's done marker; None when there is no marker."""
+    try:
+        with open(done_marker(job), encoding="utf-8") as f:
+            return f.readline().strip()
+    except FileNotFoundError:
+        return None
+
+
 def is_done(job: Job) -> bool:
-    """The `<prefix>.done` marker exists."""
-    return done_marker(job).exists()
+    """The `<prefix>.done` marker exists and records this job's key (job_key)."""
+    return _marker_key(job) == job_key(job)
+
+
+def is_stale(job: Job) -> bool:
+    """A done marker exists but records another key (the job's arguments changed since it ran,
+    or the marker predates job keys): the job is not done."""
+    key = _marker_key(job)
+    return key is not None and key != job_key(job)
+
+
+def write_marker(job: Job, seconds: float | None = None) -> None:
+    """Mark the job done: its key on the first line, then its arguments for reading, then
+    'wall_seconds <s>' when the job's wall time is given (to compare with Run.hours)."""
+    text = f"{job_key(job)}\n{shlex.join(job.args)}\n"
+    if seconds is not None:
+        text += f"wall_seconds {seconds:.3f}\n"
+    done_marker(job).write_text(text, encoding="utf-8")
+
+
+def wall_seconds(job: Job) -> float | None:
+    """The wall time a done job's marker records; None when not done or not recorded."""
+    if not is_done(job):
+        return None
+    for line in done_marker(job).read_text(encoding="utf-8").splitlines()[2:]:
+        key, _, value = line.partition(" ")
+        if key == "wall_seconds":
+            try:
+                return float(value)
+            except ValueError:
+                return None
+    return None
 
 
 def _clear(job: Job) -> None:
@@ -44,16 +95,16 @@ def _clear(job: Job) -> None:
 def run_jobs(jobs: Sequence[Job], threads_budget: int, odsp: Path) -> list[Job]:
     """Run `jobs` with `odsp`, in order, starting the next job while the threads of the
     running jobs plus its own fit in `threads_budget` (a job wider than the budget runs
-    alone), and write `<prefix>.done` for every job that exits with 0. Returns the jobs that
+    alone), and mark every job that exits with 0 done (write_marker). Returns the jobs that
     failed (non-zero exit or could not start), in the given order."""
     if threads_budget < 1:
         raise ValueError(f"threads budget must be >= 1 (got {threads_budget})")
     pending = list(jobs)
-    running: list[tuple[Job, subprocess.Popen, object]] = []
+    running: list[tuple[Job, subprocess.Popen, object, float]] = []
     failed: set[int] = set()
     try:
         while pending or running:
-            used = sum(j.threads for j, _, _ in running)
+            used = sum(j.threads for j, *_ in running)
             while pending and (not running or used + pending[0].threads <= threads_budget):
                 job = pending.pop(0)
                 _clear(job)
@@ -67,24 +118,24 @@ def run_jobs(jobs: Sequence[Job], threads_budget: int, odsp: Path) -> list[Job]:
                     log.close()
                     failed.add(id(job))
                     continue
-                running.append((job, proc, log))
+                running.append((job, proc, log, time.monotonic()))
                 used += job.threads
             time.sleep(_POLL)
             still = []
-            for job, proc, log in running:
+            for job, proc, log, start in running:
                 rc = proc.poll()
                 if rc is None:
-                    still.append((job, proc, log))
+                    still.append((job, proc, log, start))
                     continue
                 log.close()
                 if rc == 0:
-                    done_marker(job).touch()
+                    write_marker(job, time.monotonic() - start)
                 else:
                     failed.add(id(job))
             running = still
     finally:
         # interrupted (Ctrl-C): stop the children instead of leaving them running unmarked
-        for _, proc, log in running:
+        for _, proc, log, _ in running:
             proc.kill()
             proc.wait()
             log.close()

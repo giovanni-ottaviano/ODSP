@@ -24,7 +24,7 @@ from odspy.io import Table
 from odspy.plots.style import color, finish, new_fig
 
 from validation.analysis import Ratio, ratio_check, save_figure, weighted_ratio
-from validation.core import Check, Run
+from validation.core import Check, Run, job_hours
 from validation.theory import exit_probability, mean_absorption_time, nonlinear_voter_rates
 
 NAME = "nonlinear"
@@ -66,14 +66,19 @@ def _ensemble(alpha: float, *extra: str) -> tuple[str, ...]:
 def runs(scale: str) -> list[Run]:
     s = SCALE[scale]
     out = []
+    # Run.hours from the exact mean time (single updates; N per sweep), the largest over the
+    # starting points for the exit runs
     for alpha, ups in EXIT_UP.items():
-        cap = CAP_FACTOR * float(np.max(mean_absorption_time(*nonlinear_voter_rates(EXIT_N, alpha))))
+        mean = float(np.max(mean_absorption_time(*nonlinear_voter_rates(EXIT_N, alpha))))
+        cap = CAP_FACTOR * mean
         out.append(Run(f"exit_{_tag(alpha)}",
                        _ensemble(alpha, "--n", str(EXIT_N), "--steps", str(int(cap)),
                                  "--sweep", "up=" + ",".join(f"{f:g}" for f in ups),
                                  "--replicas", str(s["exit"])),
                        seed=SEEDS[f"exit_{_tag(alpha)}"], threads=s["threads"],
-                       block=s["exit_block"]))
+                       block=s["exit_block"],
+                       hours=job_hours(mean / EXIT_N, EXIT_N, s["exit_block"] or s["exit"],
+                                       s["threads"])))
     for alpha, key in ((2.0, "n2"), (0.5, "n05")):
         Ns = s[key]
         cap = CAP_FACTOR * _exact_time(max(Ns), alpha)
@@ -81,7 +86,9 @@ def runs(scale: str) -> list[Run]:
                        _ensemble(alpha, "--steps", str(int(cap)),
                                  "--sweep", "n=" + ",".join(map(str, Ns)),
                                  "--replicas", str(s["reps"])),
-                       seed=SEEDS[f"time_{_tag(alpha)}"], threads=s["threads"], block=s["block"]))
+                       seed=SEEDS[f"time_{_tag(alpha)}"], threads=s["threads"], block=s["block"],
+                       hours=tuple(job_hours(_exact_time(N, alpha) / N, N,
+                                             s["block"] or s["reps"], s["threads"]) for N in Ns)))
     return out
 
 

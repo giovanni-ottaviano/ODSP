@@ -41,8 +41,10 @@ CITATIONS: dict[str, str] = {
         "Z^d\", Ann. Probab. 17, 1333 (1989) (d >= 2: T ~ N ln N in d = 2, T ~ N in d >= 3; the "
         "consensus time is asymptotically proportional to the meeting time of two random walks); "
         "D. Aldous and J. A. Fill, Reversible Markov Chains and Random Walks on Graphs (2002, "
-        "online monograph), ch. 3 (eigentime identity: mean hitting time from stationarity = "
-        "sum over non-zero modes of 1/lambda_k, the exact finite-torus meeting time); "
+        "online monograph), ch. 3, Proposition 3.13 (eigentime identity: the mean hitting time "
+        "of a site from stationarity = sum over the non-zero modes of 1/lambda_k, exact on the "
+        "finite torus; it is twice the mean meeting time of two independent walks, whose "
+        "difference is the same walk run at double speed); "
         "P. L. Krapivsky, S. Redner and E. Ben-Naim, A Kinetic View of Statistical Physics "
         "(Cambridge University Press, Cambridge, 2010), ch. 8 (mean consensus time T ~ N^2 in "
         "d = 1, N ln N in d = 2, N in d > 2)"),
@@ -92,28 +94,35 @@ CITATIONS: dict[str, str] = {
         "Part I\", Phys. Rev. 60, 252 (1941); L. Onsager, \"Crystal statistics. I. A "
         "two-dimensional model with an order-disorder transition\", Phys. Rev. 65, 117 (1944)"),
     "ising_magnetization": (
-        "L. Onsager, \"Crystal statistics. I. A two-dimensional model with an order-disorder "
-        "transition\", Phys. Rev. 65, 117 (1944) (announced the result); C. N. Yang, \"The "
-        "spontaneous magnetization of a two-dimensional Ising model\", Phys. Rev. 85, 808 (1952) "
-        "(derivation)"),
+        "L. Onsager, discussion remark, Suppl. Nuovo Cimento 6, 261 (1949) (announced the "
+        "result, obtained with B. Kaufman, without a derivation; the 1944 paper, Phys. Rev. 65, "
+        "117, gives the free energy only); C. N. Yang, \"The spontaneous magnetization of a "
+        "two-dimensional Ising model\", Phys. Rev. 85, 808 (1952) (first published derivation); "
+        "history: R. J. Baxter, \"Onsager and Kaufman's calculation of the spontaneous "
+        "magnetization of the Ising model\", J. Stat. Phys. 145, 518 (2011)"),
     "ising_energy": (
         "L. Onsager, \"Crystal statistics. I. A two-dimensional model with an order-disorder "
         "transition\", Phys. Rev. 65, 117 (1944); R. J. Baxter, Exactly Solved Models in "
         "Statistical Mechanics (Academic Press, London, 1982), ch. 7"),
     "ising_exponents": (
         "L. Onsager, Phys. Rev. 65, 117 (1944) (nu = 1); C. N. Yang, Phys. Rev. 85, 808 (1952) "
-        "(beta = 1/8); T. T. Wu, B. M. McCoy, C. A. Tracy and E. Barouch, \"Spin-spin "
-        "correlation functions for the two-dimensional Ising model: exact theory in the scaling "
-        "region\", Phys. Rev. B 13, 316 (1976) (gamma = 7/4); R. J. Baxter, Exactly Solved "
+        "(beta = 1/8); E. Barouch, B. M. McCoy and T. T. Wu, \"Zero-field susceptibility of "
+        "the two-dimensional Ising model near Tc\", Phys. Rev. Lett. 31, 1409 (1973) (gamma = "
+        "7/4: chi = C0 |1 - Tc/T|^(-7/4) + C1 |1 - Tc/T|^(-3/4) + O(1)); T. T. Wu, B. M. McCoy, "
+        "C. A. Tracy and E. Barouch, \"Spin-spin correlation functions for the two-dimensional "
+        "Ising model: exact theory in the scaling region\", Phys. Rev. B 13, 316 (1976) (full "
+        "theory, amplitudes C0 and C1); R. J. Baxter, Exactly Solved "
         "Models in Statistical Mechanics (Academic Press, London, 1982), ch. 7 (textbook "
         "account)"),
     "ising_binder": (
         "J. Salas and A. D. Sokal, \"Universal amplitude ratios in the critical two-dimensional "
-        "Ising model on a torus\", J. Stat. Phys. 98, 551 (2000): <M^4>/<M^2>^2 = 1.1679229(47) "
-        "at Tc on the periodic square lattice, L -> infinity (value and uncertainty used); "
-        "secondary: G. Kamieniarz and H. W. J. Blote, \"Universal ratio of magnetization "
-        "moments in two-dimensional Ising models\", J. Phys. A 26, 201 (1993), who quote the "
-        "inverse ratio <M^2>^2/<M^4> = 0.856216(1)"),
+        "Ising model on a torus\", J. Stat. Phys. 98, 551 (2000), Eqs. (1.7) and (2.17): "
+        "V4 = <M^4>/<M^2>^2 = 1.1679229(47) at Tc on the symmetric (L x L periodic) torus, "
+        "L -> infinity, from the conformal-field-theory spin correlators integrated numerically "
+        "(value and uncertainty used); secondary: G. Kamieniarz and H. W. J. Blote, \"Universal "
+        "ratio of magnetization moments in two-dimensional Ising models\", J. Phys. A 26, 201 "
+        "(1993), transfer-matrix extrapolation for L <= 17: V4 = 1.1679296(14) (Salas and "
+        "Sokal's Eq. (2.18)), i.e. <M^2>^2/<M^4> = 0.856216(1)"),
     "potts_tc": (
         "R. B. Potts, \"Some generalized order-disorder transformations\", Proc. Camb. Phil. Soc. "
         "48, 106 (1952); R. J. Baxter, \"Potts model at the critical temperature\", J. Phys. C "
@@ -128,13 +137,15 @@ CITATIONS: dict[str, str] = {
     "mv_qc": (
         "U. Yu, \"Phase transition in the majority-vote model on the Archimedean lattices\", "
         "Phys. Rev. E 95, 012101 (2017), Table I and text: q_c = 0.07518(3) on the periodic "
-        "square lattice from the Binder crossings of L <= 260 (value and uncertainty used), for "
+        "square lattice from the Binder-cumulant crossings (Fig. 2; sizes up to L0 = 260) "
+        "(value and uncertainty used), for "
         "the flip probability w = (1/2)[1 - (1 - 2q) s_i sgn(sum of the 4 nearest neighbours)] "
         "(sgn(0) = 0: a tie gives either opinion with probability 1/2), each site updated once "
         "per Monte Carlo step on average; earlier: M. J. de Oliveira, \"Isotropic majority-vote "
         "model on a square lattice\", J. Stat. Phys. 66, 273 (1992) (the model; q_c = "
-        "0.075(1)); W. Kwak, J.-S. Yang, J.-I. Sohn and I.-M. Kim, Phys. Rev. E 75, 061110 "
-        "(2007) (q_c = 0.075(1))"),
+        "0.075(1)); W. Kwak, J.-S. Yang, J.-I. Sohn and I.-M. Kim, \"Critical behavior of the "
+        "majority voter model is independent of transition rates\", Phys. Rev. E 75, 061110 "
+        "(2007) (q_c = 0.075(1)); both earlier values as listed in Yu's Table I"),
     "mv_exponents": (
         "the 2D Ising exponents (ising_exponents: nu = 1, gamma/nu = 7/4, beta/nu = 1/8) by "
         "universality: G. Grinstein, C. Jayaprakash and Y. He, \"Statistical mechanics of "
@@ -166,9 +177,11 @@ CITATIONS: dict[str, str] = {
         "Lett. 109, 195702 (2012) (Glauber dynamics with zero-field spins flipped with "
         "probability 1/2; Table I: stripes 0.3388, diagonal stripes 0.04196; diagonal stripes "
         "decay to the ground state on a time scale ~ L^3); V. Spirin, P. L. Krapivsky and "
-        "S. Redner, Phys. Rev. E 63, 036118 (2001) and Phys. Rev. E 65, 016119 (2002) (the "
+        "S. Redner, \"Fate of zero-temperature Ising ferromagnets\", Phys. Rev. E 63, 036118 "
+        "(2001) and \"Freezing in Ising ferromagnets\", Phys. Rev. E 65, 016119 (2001) (the "
         "dynamics: zero-field spins flip with probability 1/2, one flip attempt per spin per unit "
-        "time; stripe probability ~ 1/3). The start is BKR's quench from T = infinity: "
+        "time; stripe probability ~ 1/4 in the first paper, ~ 1/3 in the second). The start is "
+        "BKR's quench from T = infinity: "
         "independent +-1 spins with P(+1) = 1/2"),
     "majority_coarsening": (
         "I. M. Lifshitz, Sov. Phys. JETP 15, 939 (1962); S. M. Allen and J. W. Cahn, \"A "
@@ -178,8 +191,10 @@ CITATIONS: dict[str, str] = {
         "non-conserved order parameter, characteristic length l(t) ~ t^(1/2); the excess energy "
         "per bond (at T = 0 the density rho of unsatisfied bonds) scales as 1/l, so l = 1/rho; "
         "D. A. Huse, \"Corrections to late-stage behavior in spinodal decomposition: Lifshitz-"
-        "Slyozov scaling and Monte Carlo simulations\", Phys. Rev. B 34, 7845 (1986) (the leading "
-        "correction to a domain-growth law is an additive lattice-scale constant, l = A t^b + c); "
+        "Slyozov scaling and Monte Carlo simulations\", Phys. Rev. B 34, 7845 (1986) (CONSERVED "
+        "dynamics: corrections to R ~ t^(1/3) of relative order 1/R, i.e. an additive "
+        "lattice-scale constant; cited only as the analogue of the form l = A t^b + c assumed "
+        "here for non-conserved coarsening); "
         "V. Spirin, P. L. Krapivsky and S. Redner, Phys. Rev. E 63, 036118 (2001) (zero-"
         "temperature Glauber dynamics in 2D: energy density decaying as t^(-1/2))"),
     "sznajd_complete": (
@@ -187,12 +202,16 @@ CITATIONS: dict[str, str] = {
         "on the complete graph the first agreeing ordered pair converts every other node, so "
         "P(+1) = n(n-1) / [n(n-1) + (N-n)(N-n-1)] exactly, -> f^2 / (f^2 + (1-f)^2); the model: "
         "K. Sznajd-Weron and J. Sznajd, \"Opinion evolution in closed community\", Int. J. Mod. "
-        "Phys. C 11, 1157 (2000) (outflow rule: an agreeing pair converts its neighbours)"),
+        "Phys. C 11, 1157 (2000) (their rule (r1): an agreeing pair converts its neighbours; "
+        "the implemented outflow form drops their rule (r2) for disagreeing pairs, a variant the "
+        "paper itself discusses, which ends in consensus)"),
     "sznajd_lattice": (
         "D. Stauffer, A. O. Sousa and S. Moss de Oliveira, \"Generalization to square lattice of "
         "Sznajd sociophysics model\", Int. J. Mod. Phys. C 11, 1239 (2000) (an agreeing pair of "
-        "neighbours convinces its six neighbours; the probability of ending at +1 against the "
-        "initial concentration sharpens with the lattice size into a step at 1/2); "
+        "neighbours convinces its six neighbours; for large enough systems an initial "
+        "concentration of +1 below 1/2 ends at -1 and above 1/2 at +1, as summarized by "
+        "K. Sznajd-Weron, \"Sznajd model and its applications\", Acta Phys. Pol. B 36, 2537 "
+        "(2005)); "
         "C. Castellano, S. Fortunato and V. Loreto, \"Statistical physics of social dynamics\", "
         "Rev. Mod. Phys. 81, 591 (2009) (review: the exit probability on the square lattice "
         "tends to a step at m = 0); E(1/2) = 1/2 by the +-1 symmetry of the rule and of a start "
@@ -219,7 +238,8 @@ CITATIONS: dict[str, str] = {
         "S. Fortunato, \"On the consensus threshold for the opinion dynamics of "
         "Krause-Hegselmann\", Int. J. Mod. Phys. C 16, 259 (2005) (arXiv:cond-mat/0408648): "
         "complete graph, opinions uniform on [0, 1], agents updated one at a time in ordered "
-        "sweeps (every agent once per sweep, the same order every sweep; random updating, he "
+        "sweeps over the population (every agent once per sweep; \"ordered\" read here as the same "
+        "order every sweep, which the paper does not spell out; random updating, he "
         "writes, would not change the final number of opinion clusters, though on special "
         "graphs it can change the probability of complete consensus), stop when no opinion "
         "changes by more than 1e-9 in a sweep, "
@@ -233,9 +253,12 @@ CITATIONS: dict[str, str] = {
         "V. D. Blondel, J. M. Hendrickx and J. N. Tsitsiklis, \"On Krause's multi-agent "
         "consensus model with state-dependent connectivity\", IEEE Trans. Autom. Control 54, "
         "2586 (2009) (arXiv:0807.2028): synchronous Hegselmann-Krause dynamics, bound 1, 5000 L "
-        "agents on [0, L]: the number of clusters grows linearly with L with a coefficient "
-        "slightly smaller than 1/2 (inter-cluster distance slightly larger than 2; about 2.2 on "
-        "a semi-infinite interval) -- the \"2R conjecture\" (clusters ~ 1/(2 eps) on [0, 1]); "
+        "agents with initial opinions uniformly spaced on [0, L] (similar for random uniform "
+        "opinions): the number of clusters grows linearly with L with a coefficient slightly "
+        "smaller than 1/2 (inter-cluster distance slightly larger than 2; about 2.2 on a "
+        "semi-infinite interval) -- the \"2R conjecture\" (named in their \"On the 2R conjecture "
+        "for multi-agent systems\", European Control Conference 2007, p. 874; clusters ~ "
+        "1/(2 eps) on [0, 1]); "
         "C. Wang, Q. Li, W. E and B. Chazelle, \"Noisy Hegselmann-Krause systems: phase "
         "transition and the 2R-conjecture\", J. Stat. Phys. 166, 1209 (2017) "
         "(arXiv:1511.02975) (mean-field linear stability: 1/(2.29 eps) clusters)"),

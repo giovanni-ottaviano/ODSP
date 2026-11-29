@@ -41,8 +41,9 @@ from odspy import find_outputs, fit
 from odspy.io import Table
 from odspy.plots.style import color, finish, new_fig
 
-from validation.analysis import fit_quality, plot_ratio, ratio_check, save_figure, weighted_ratio
-from validation.core import Check, Run
+from validation.analysis import (fit_dof, fit_quality, one_sided_verdict, plot_ratio,
+                                 ratio_check, save_figure, weighted_ratio, weak_fit_warning)
+from validation.core import Check, Run, job_hours
 from validation.theory import sznajd_complete_exit, sznajd_mean_field_exit
 
 NAME = "sznajd"
@@ -64,6 +65,11 @@ SCALE = {
 }
 
 SEEDS = {"complete": 1101, "lattice": 1102}
+# For the time estimates (Run.hours), sweeps of one replica: complete graph ~50 (a rough
+# bound: Task 10 measured ~5 CPU-h for the full complete-graph runs), lattice the pilot's
+# mean 0.08 L^2 at f = 1/2 (less away from it).
+COMPLETE_SWEEPS = 50.0
+LATTICE_SWEEPS = 0.08
 
 
 def half_width(L: int) -> float:
@@ -84,7 +90,9 @@ def runs(scale: str) -> list[Run]:
                             "--init", "random", "--replicas", str(R),
                             "--sweep", "n=" + ",".join(map(str, Ns)),
                             "--sweep2", "up=" + ",".join(f"{f:g}" for f in COMPLETE_UP)),
-               seed=SEEDS["complete"], threads=threads, block=block)]
+               seed=SEEDS["complete"], threads=threads, block=block,
+               hours=tuple(job_hours(COMPLETE_SWEEPS, N, block or R, threads)
+                           for N in Ns for _ in COMPLETE_UP))]
     Ls, R, block, threads = s["lattice"]
     for L in Ls:
         # consensus took at most 0.75 L^2 sweeps in a pilot (mean ~ 0.08 L^2 at f = 1/2)
@@ -92,7 +100,8 @@ def runs(scale: str) -> list[Run]:
                                          "lattice", "--dims", f"{L}x{L}", "--boundary", "periodic",
                                          "--init", "random", "--steps", str(10 * L * L),
                                          "--replicas", str(R), "--sweep", "up=" + ",".join(grid(L))),
-                       seed=SEEDS["lattice"] + L, threads=threads, block=block))
+                       seed=SEEDS["lattice"] + L, threads=threads, block=block,
+                       hours=job_hours(LATTICE_SWEEPS * L * L, L * L, block or R, threads)))
     return out
 
 
@@ -209,15 +218,11 @@ def _lattice(scale: str, data: Path, figures: Path) -> list[Check]:
     r = fit(L_arr, w_arr, e_arr, model="power", xrange=(Ls[1], Ls[-1]))       # R12
     r_all = fit(L_arr, w_arr, e_arr, model="power")
     b, eb = r.params["b"], r.errors["b"]
-    sigma = b / eb
     widths = ", ".join(f"L={L} {w:.4f} ± {e:.2g}" for L, w, e in zip(Ls, ws, es))
     step_warns = list(warns) + [
         f"widths w(L): {widths}",
         f"finite-size diagnostic: fit over all sizes (L >= {Ls[0]}): b = {r_all.params['b']:.3f} "
-        f"± {r_all.errors['b']:.2g}",
-        ("one-sided check passed: b < 0 at " if sigma < -3 else
-         "ONE-SIDED CHECK FAILED: b is not below 0 by 3 errors (") + f"{-sigma:.1f} errors"
-        + ("" if sigma < -3 else ")")] + fit_quality(r)
+        f"± {r_all.errors['b']:.2g}"] + fit_quality(r) + weak_fit_warning(r, fit_dof(r))
 
     fig, axes = new_fig(1, 2)
     a0, a1 = axes[0, 0], axes[0, 1]
@@ -243,13 +248,15 @@ def _lattice(scale: str, data: Path, figures: Path) -> list[Check]:
     step = Check(model=NAME, check=name,
                  quantity="one-sided: b in w ~ L^b, w = f(E = 0.9) - f(E = 0.1) the width of the "
                           "exit-probability step (linear interpolation); predicted b < 0 (the "
-                          "step sharpens), passed when sigma < -3",
+                          "step sharpens), passed when the one-sided p of H0 b >= 0 is below "
+                          "0.00135 (Gaussian 3 sigma)",
                  measured=b, error=eb, predicted=0.0, predicted_error=0.0, source="sznajd_lattice",
                  sizes=sizes, statistics=f"{int(curves[-1][3].min())} replicas per point, "
                                          f"{len(GRID_U)} points per L; parametric bootstrap of "
                                          "the binomial E",
                  warnings=step_warns, figure=save_figure(fig, figures, name),
-                 one_sided="below")
+                 one_sided="below", dof=fit_dof(r))
+    step.warnings.insert(len(warns) + 2, one_sided_verdict(step, "b < 0"))
 
     halves = []
     for L, f, E, R, t in curves:

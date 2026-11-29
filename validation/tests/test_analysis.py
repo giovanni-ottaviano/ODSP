@@ -112,3 +112,31 @@ def test_figures(tmp_path):
     # power+c fits are drawn too (linear axes)
     rc = fit(x, 0.5 * x + 3 + 0.01 * np.array([1, -1, 1, -1]), np.full(4, 0.02), model="power+c")
     assert save_figure(plot_exponent(rc, 1.0, "ln t", "1/rho"), tmp_path / "figs", "m.c") == "m.c"
+
+
+def test_scaled_fit_dof_r16a():
+    """Ruling R16a: an error scaled by sqrt(chi2/nu) rests on the fit's nu residual degrees of
+    freedom, so the row's dof = min(points' dof, nu); an unscaled fit keeps the points' dof,
+    a Hotelling (bootstrap time-series) fit keeps its rule; nu <= 2 after scaling is a weak
+    test and says so."""
+    import dataclasses
+
+    from validation.analysis import fit_dof
+    x = np.array([10.0, 20.0, 40.0, 80.0, 160.0])
+    y = 3.0 * x
+    noisy = fit(x, y * (1 + 0.1 * np.array([1, -1, 1, -1, 1])), 0.02 * y)       # chi2/nu >> 1
+    clean = fit(x, y * (1 + 0.001 * np.array([1, -1, 1, -1, 1])), 0.02 * y)     # chi2/nu < 1
+    assert noisy.scaled and not clean.scaled and noisy.dof == 3
+    kw = dict(model="m", check="m.b", quantity="q", source="voter_lattice", sizes="", statistics="")
+    assert exponent_check(noisy, 1.0, **kw).dof == 3                      # min(inf, 3)
+    assert exponent_check(noisy, 1.0, dof=7, **kw).dof == 3               # min(7, 3)
+    assert exponent_check(clean, 1.0, dof=7, **kw).dof == 7               # unscaled: points' dof
+    assert exponent_check(clean, 1.0, **kw).dof == math.inf
+    assert fit_dof(noisy, 2.0) == 2.0
+    hot = dataclasses.replace(noisy, chi2_expected=3.5)                   # a Hotelling fit
+    assert fit_dof(hot, math.inf) == math.inf
+    weak = fit(x[:3], y[:3] * (1 + 0.1 * np.array([1, -1, 1])), 0.02 * y[:3])  # nu = 1
+    c = exponent_check(weak, 1.0, dof=7, **kw)
+    assert weak.scaled and c.dof == 1
+    assert any("weak test" in w for w in c.warnings)
+    assert not any("weak test" in w for w in exponent_check(noisy, 1.0, **kw).warnings)

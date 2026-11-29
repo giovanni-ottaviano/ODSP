@@ -45,8 +45,8 @@ import numpy as np
 
 from odspy.helpers import stationary_caveats
 
-from validation.analysis import plot_ratio, ratio_check, save_figure, weighted_ratio
-from validation.core import Check, Run
+from validation.analysis import chains_dof, plot_ratio, ratio_check, save_figure, weighted_ratio
+from validation.core import Check, Run, job_hours
 from validation.models._critical import (Model, Stats, burn_in_caveat, collapse_checks,
                                          crossing_checks, exponent_checks, fss_runs, read,
                                          sweep_table)
@@ -117,7 +117,8 @@ def runs(scale: str) -> list[Run]:
         "--dims", f"{L}x{L}", "--task", "stationary", "--observable", "m", "--burn-in",
         str(burn), "--samples", str(samples), "--interval", str(interval), "--replicas",
         str(chains), "--sweep", "temperature=" + ",".join(f"{T:g}" for T in ENERGY_T)),
-        seed=EXACT_SEED, threads=threads)
+        seed=EXACT_SEED, threads=threads,
+        hours=job_hours(burn + samples * interval, L * L, chains, threads))
     return fss_runs(MODEL, scale) + [exact]
 
 
@@ -156,8 +157,10 @@ def _exact_check(scale: str, data: Path, figures: Path, kind: str) -> Check:
     return ratio_check(ratio, model=NAME, check=name, source=source, quantity=quantity,
                        sizes=f"L={L}, T=" + ",".join(f"{x:g}" for x in T),
                        statistics=f"{chains} chains x {t.provenance.config.get('samples')} "
-                                  "samples per T; leave-one-chain-out errors",
-                       warnings=warnings, report_consistency=True,
+                                  "samples per T; leave-one-chain-out errors, Student-t dof = "
+                                  f"chains - 1 = {chains_dof(chains):g} (conservative for the "
+                                  "weighted ratio)",
+                       warnings=warnings, report_consistency=True, dof=chains_dof(chains),
                        figure=save_figure(fig, figures, name))
 
 

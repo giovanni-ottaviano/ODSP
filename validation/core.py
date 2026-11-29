@@ -16,11 +16,27 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from odspy.merge import sweep_grid_size
+from scipy import stats
 
 SCALES = ("smoke", "small", "full")      # smoke: seconds, for pytest; small: ~1 h locally; full: cluster
 
 # Options split sets on every job; a model passing them would clash with the split.
 _RESERVED = ("--csv", "--seed", "--threads", "--sweep-point", "--first-replica")
+
+# Single-site updates per second per thread assumed by the models' time estimates (Run.hours):
+# the figure Tasks 8-10 estimated the full scale with. Task 12's timing stage measured 0.6-4.5e7
+# depending on the model and on whether the lattice fits in cache (validation/README.md, Timing).
+UPDATE_RATE = 2e7
+
+
+def job_hours(sweeps: float, sites: float, replicas: int, threads: int,
+              rate: float = UPDATE_RATE) -> float:
+    """Estimated wall hours of a job that runs `replicas` independent replicas (or chains) of
+    `sweeps` sweeps of `sites` single-site updates each on `threads` threads: the replicas run
+    in ceil(replicas / threads) rounds, each round as long as one replica, at `rate` updates
+    per second per thread."""
+    rounds = math.ceil(replicas / max(1, threads))
+    return rounds * float(sweeps) * float(sites) / rate / 3600.0
 
 
 @dataclass(frozen=True)
@@ -30,6 +46,14 @@ class Run:
     seed: int
     threads: int = 1
     block: int | None = None   # ensemble replicas per job; None: no replica split
+    # The model's estimate of the wall time of each job of the run, in hours at `threads` (at
+    # UPDATE_RATE): one value for every job, or one per sweep point (--sweep outer, --sweep2
+    # inner); None: not estimated. It sets the SLURM time class (validation/slurm.py) and the
+    # CPU-h the campaign reports (hours x threads per job).
+    hours: float | tuple[float, ...] | None = None
+    # For jobs whose duration has a long tail (e.g. a replica that can run to the step cap):
+    # the time to plan the limit for; the class follows it instead of `hours`, the CPU-h not.
+    worst_hours: float | None = None
 
 
 @dataclass(frozen=True)
@@ -39,6 +63,8 @@ class Job:
     args: tuple[str, ...]      # complete odsp command line after "odsp"
     prefix: Path               # results/<scale>/<model>/parts/<run>/p<point>_b<first>
     threads: int
+    hours: float | None = None         # the run's estimate for this job (Run.hours)
+    worst_hours: float | None = None   # Run.worst_hours, else `hours`
 
 
 @dataclass
@@ -55,24 +81,58 @@ class Check:
     statistics: str            # replicas / samples / chains
     warnings: list[str] = field(default_factory=list)
     figure: str | None = None
-    tolerance_sigma: float = 3.0   # regression tolerance at smoke/small scale
-    # None: a two-sided check (flagged when |sigma| > tolerance). "below": a one-sided check
-    # of an inequality, measured < predicted, passed only when sigma < -tolerance (flagged
-    # otherwise), e.g. an exponent that must be negative when no value is predicted. Under
-    # R16 (Task 13) one-sided rows go to a separate qualitative block of the table.
+    # The significance level of the flag, as the Gaussian sigma it corresponds to: a two-sided
+    # check is flagged when p < 2 Phi(-tolerance_sigma) (0.0027 for 3), a one-sided one when
+    # its one-sided p is not below Phi(-tolerance_sigma) (0.00135).
+    tolerance_sigma: float = 3.0
+    # None: a two-sided check. "below": a one-sided check of an inequality, measured <
+    # predicted (H0: measured >= predicted), passed only when its one-sided p is small, e.g. an
+    # exponent that must be negative when no value is predicted; the summary lists these rows
+    # in a separate qualitative block (ruling R16).
     one_sided: str | None = None
+    # Degrees of freedom of the error (rulings R16, R16a): p comes from Student's t with dof
+    # degrees of freedom. infinity (Gaussian) for binomial and replica errors over many
+    # replicas; chains - 1 for leave-one-chain-out errors of few chains, and for the
+    # crossings and unscaled fits built on such points; a fit whose errors were scaled by
+    # sqrt(chi2/nu) for misfit has min(points' dof, nu) (analysis.fit_dof).
+    dof: float = math.inf
 
     def __post_init__(self) -> None:
         if self.one_sided not in (None, "below"):
             raise ValueError(f"{self.check}: one_sided must be None or 'below', got {self.one_sided!r}")
+        if not self.dof > 0:
+            raise ValueError(f"{self.check}: dof must be positive (got {self.dof})")
+
+    @property
+    def p(self) -> float:
+        """The p-value of the deviation sigma under Student's t with `dof` degrees of freedom
+        (the normal law for dof = infinity): two-sided, P(|T| >= |sigma|); one-sided
+        ("below"), P(T <= sigma), small when the measurement is significantly below the
+        prediction."""
+        dist = stats.norm if math.isinf(self.dof) else stats.t(self.dof)
+        if self.one_sided == "below":
+            return float(dist.cdf(self.sigma))
+        return float(2.0 * dist.sf(abs(self.sigma)))
+
+    @property
+    def p_threshold(self) -> float:
+        """The p below which the deviation is significant: 2 Phi(-tolerance_sigma) for a
+        two-sided check (0.0027, the Gaussian 3 sigma level), Phi(-tolerance_sigma) for a
+        one-sided one (0.00135)."""
+        tail = float(stats.norm.sf(self.tolerance_sigma))
+        return tail if self.one_sided == "below" else 2.0 * tail
 
     @property
     def flagged(self) -> bool:
-        """Beyond the tolerance: |sigma| > tolerance_sigma, or for a one-sided check not
-        significantly below the prediction (sigma >= -tolerance_sigma)."""
+        """To investigate: a two-sided check whose p is below p_threshold or not finite (NaN
+        sigma), or a one-sided check whose p is not below it (not significantly below its
+        prediction, NaN included)."""
+        p = self.p
+        significant = p < self.p_threshold
         if self.one_sided == "below":
-            return not self.sigma < -self.tolerance_sigma
-        return abs(self.sigma) > self.tolerance_sigma
+            return not significant
+        # a NaN sigma or p (e.g. a NaN measurement) is something to investigate, not a pass
+        return significant or not math.isfinite(p)
 
     @property
     def sigma(self) -> float:
@@ -121,7 +181,9 @@ def split(model: str, run: Run, scale_root: Path) -> list[Job]:
     sweep_grid_size), times one per replica block of `run.block` replicas covering --replicas
     when `block` is set (ensembles only). Every job gets --seed run.seed --threads
     run.threads --csv <prefix>; the prefix is parts/<run>/p<point>_b<first replica> under the
-    model's folder (point 0 and first replica 0 for a run without that split)."""
+    model's folder (point 0 and first replica 0 for a run without that split). Each job takes
+    the run's time estimate: run.hours, or its entry for the job's point when it is a tuple
+    (one per sweep point), and run.worst_hours (default: the job's hours)."""
     for key in _RESERVED:
         if any(a == key or a.startswith(key + "=") for a in run.args):
             raise ValueError(f"{model}/{run.name}: {key} is set by the campaign, not by the model")
@@ -146,10 +208,16 @@ def split(model: str, run: Run, scale_root: Path) -> list[Job]:
             raise ValueError(f"{model}/{run.name}: block needs --replicas R (R >= 1) in the args")
         total = int(replicas)
         blocks = [(k, min(run.block, total - k)) for k in range(0, total, run.block)]
+    hours = run.hours
+    if isinstance(hours, tuple) and len(hours) != len(points):
+        raise ValueError(f"{model}/{run.name}: hours has {len(hours)} values for "
+                         f"{len(points)} sweep point(s)")
     base = _without(run.args, "--replicas") if run.block is not None else run.args
     parts = Path(scale_root) / model / "parts" / run.name
     jobs: list[Job] = []
-    for point in points:
+    for k, point in enumerate(points):
+        h = hours[k] if isinstance(hours, tuple) else hours
+        worst = run.worst_hours if run.worst_hours is not None else h
         for blk in blocks:
             prefix = parts / f"p{point or 0}_b{blk[0] if blk else 0}"
             args = base
@@ -158,5 +226,5 @@ def split(model: str, run: Run, scale_root: Path) -> list[Job]:
             if blk is not None:
                 args += ("--replicas", str(blk[1]), "--first-replica", str(blk[0]))
             args += ("--seed", str(run.seed), "--threads", str(run.threads), "--csv", str(prefix))
-            jobs.append(Job(model, run.name, args, prefix, run.threads))
+            jobs.append(Job(model, run.name, args, prefix, run.threads, h, worst))
     return jobs

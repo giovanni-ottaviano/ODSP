@@ -114,7 +114,8 @@ class Campaign:
         jobs = self.all_jobs()
         todo = jobs if self.force else [j for j in jobs if not is_done(j)]
         stale = sum(is_stale(j) for j in todo)
-        changed = f" ({stale} with changed arguments)" if stale else ""
+        # stale: a marker with another key (arguments changed, or written before job keys)
+        changed = f" ({stale} stale)" if stale else ""
         self.log("run", f"{len(todo)} job(s) to run{changed}, {len(jobs) - len(todo)} already "
                         f"done (budget {self.threads} threads, odsp {self.odsp})")
         failed = run_jobs(todo, self.threads, self.odsp)
@@ -231,7 +232,7 @@ class Campaign:
                 merged = ("merged" if is_merged(self.scale_root, p.model, r)
                           else "not merged" if done == len(jobs) else "")
                 print(f"  {r.name}: {done}/{len(jobs)} job(s) done"
-                      + (f", {stale} stale (arguments changed)" if stale else "")
+                      + (f", {stale} stale (arguments changed, or marker written before job keys)" if stale else "")
                       + (f", {merged}" if merged else ""))
 
     def list(self) -> None:

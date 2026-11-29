@@ -10,7 +10,7 @@ import pytest
 from validation.models import MODELS
 from validation.theory import ISING_BINDER, ISING_EXPONENTS, ISING_TC
 
-from .smoke import run_smoke
+from .smoke import expected_dof, run_smoke
 
 CHECKS = ["ising.tc", "ising.binder", "ising.inv_nu", "ising.gamma_nu", "ising.beta_nu",
           "ising.collapse_tc", "ising.collapse_nu", "ising.energy", "ising.magnetization"]
@@ -31,6 +31,14 @@ def test_ising_smoke(tmp_path, odsp_bin):
     assert predicted["ising.gamma_nu"] == pytest.approx(7.0 / 4.0)
     assert predicted["ising.beta_nu"] == pytest.approx(-1.0 / 8.0)
     assert predicted["ising.energy"] == 1.0 and predicted["ising.magnetization"] == 1.0
+    # R16: leave-one-chain-out errors of 8 chains (4 for the smoke exact curves) carry
+    # chains - 1 Student-t degrees of freedom, conservatively also for fits and crossings
+    for name in CHECKS:
+        expected = 3 if name in ("ising.energy", "ising.magnetization") else 7
+        if name in ("ising.inv_nu", "ising.gamma_nu", "ising.beta_nu"):
+            expected = expected_dof(by[name], expected)      # R16a: a scaled fit's nu
+        assert float(by[name]["dof"]) == expected, (name, by[name]["dof"])
+    assert "dof" in by["ising.tc"]["statistics"] and "R16a" in by["ising.tc"]["statistics"]
     binder = next(r for r in rows if r["check"] == "ising.binder")
     assert float(binder["predicted_error"]) == pytest.approx(ISING_BINDER[1])
     # The campaign rule (fixed before the full run): exponent fits and the collapse over all

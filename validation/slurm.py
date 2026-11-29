@@ -1,37 +1,72 @@
 """SLURM job arrays for the campaign's jobs.
 
-Jobs are grouped by thread count, and each group is cut into chunks of at most
+Jobs are grouped by time class and thread count, and each group is cut into chunks of at most
 max_array_size jobs (SLURM's MaxArraySize, 1001 by default, caps array indices). Each chunk
-becomes an array script `array_t<threads>[_<k>].sbatch` whose task i runs job line i. The
-job lines are embedded in the script itself, because sbatch keeps a copy of the script at
+becomes an array script `array_[long_]t<threads>[_<k>].sbatch` whose task i runs job line i.
+The job lines are embedded in the script itself, because sbatch keeps a copy of the script at
 submission: a later `slurm` call rewriting the files cannot shift the lines under tasks that
-are still queued. `jobs_t<threads>[_<k>].txt` is a readable copy of each chunk's lines.
-Every line first checks the job's `.done` marker, so a task whose job is already done does
-nothing. Cluster specifics (partition, account, time and memory limits, module loads) come
-from the user-edited validation/slurm.conf, never from the code.
+are still queued. `jobs_[long_]t<threads>[_<k>].txt` is a readable copy of each chunk's lines.
+Every line first checks the job's `.done` marker (its key, runner.job_key), so a task whose
+job is already done does nothing. Cluster specifics (partition, account, time and memory
+limits, module loads) come from the user-edited validation/slurm.conf, never from the code.
+
+Time classes: a job whose estimated wall time (Job.worst_hours, from the model's Run.hours /
+Run.worst_hours) exceeds the conf's long_hours goes into the long class, whose arrays request
+time_long; every other job (and every job without an estimate) requests time. Without
+time_long in the conf there is one class and `time` must cover every job.
 """
 
 from __future__ import annotations
 
+import math
+import re
 import shlex
+import warnings
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from .core import Job
+from .runner import job_key
 
 REPO = Path(__file__).resolve().parents[1]
 DEFAULT_CONF = REPO / "validation" / "slurm.conf"
 EXAMPLE_CONF = REPO / "validation" / "slurm.conf.example"
 KEYS = ("partition", "account", "time", "mem", "max_concurrent", "setup")
 DEFAULT_MAX_ARRAY_SIZE = 1000   # SLURM's default MaxArraySize is 1001: indices up to 1000
+DEFAULT_LONG_HOURS = 1.0        # with time_long: jobs estimated above this go to the long class
 _END = "ODSP_JOBS_END"          # heredoc delimiter of the embedded job list
+_NUM = r"\d+"
+
+
+def slurm_hours(text: str) -> float:
+    """A SLURM time limit in hours: minutes, minutes:seconds, hours:minutes:seconds,
+    days-hours, days-hours:minutes, days-hours:minutes:seconds, or UNLIMITED / infinite
+    (infinity). ValueError for anything else."""
+    t = text.strip()
+    if t.lower() in ("unlimited", "infinite"):
+        return math.inf
+    days = 0
+    m = re.fullmatch(rf"({_NUM})-({_NUM}(?::{_NUM}){{0,2}})", t)
+    if m:
+        days, rest = int(m.group(1)), [int(v) for v in m.group(2).split(":")]
+        rest += [0] * (3 - len(rest))           # days-hours[:minutes[:seconds]]
+        h, mi, se = rest
+    elif re.fullmatch(rf"{_NUM}(?::{_NUM}){{0,2}}", t):
+        parts = [int(v) for v in t.split(":")]
+        h, mi, se = {1: (0, parts[0], 0), 2: (0, *parts), 3: tuple(parts)}[len(parts)]
+    else:
+        raise ValueError(f"not a SLURM time limit: '{text}' (minutes, HH:MM:SS or D-HH:MM:SS)")
+    return days * 24.0 + h + mi / 60.0 + se / 3600.0
 
 
 def read_conf(path: Path) -> dict[str, str]:
     """Read `key = value` lines ('#' starts a comment line, blank lines ignored). Every key of
     KEYS must be present (partition, account, mem, max_concurrent and setup may be empty);
     a missing file or key is an error pointing to validation/slurm.conf.example. The optional
-    max_array_size (default 1000) must be a positive integer."""
+    max_array_size (default 1000) must be a positive integer, the optional time_long a SLURM
+    time limit (the long class's) and the optional long_hours (default 1) a positive number of
+    hours."""
     path = Path(path)
     hint = f"copy {EXAMPLE_CONF.relative_to(REPO)} to {path} and edit it for your cluster"
     if not path.exists():
@@ -51,6 +86,23 @@ def read_conf(path: Path) -> dict[str, str]:
                          f"(see {EXAMPLE_CONF.relative_to(REPO)})")
     if not conf["time"]:
         raise ValueError(f"{path}: 'time' must be set (a SLURM time limit such as 04:00:00)")
+    for key in ("time", "time_long"):
+        if conf.get(key):
+            try:
+                slurm_hours(conf[key])
+            except ValueError as e:
+                raise ValueError(f"{path}: {key}: {e}") from None
+    hours = conf.get("long_hours", "")
+    try:
+        ok = not hours or float(hours) > 0
+    except ValueError:
+        ok = False
+    if not ok:
+        raise ValueError(f"{path}: long_hours must be a positive number of hours (got '{hours}')")
+    if hours and not conf.get("time_long"):
+        warnings.warn(f"{path}: long_hours is set but time_long is not: without time_long "
+                      "there is one class and long_hours has no effect", UserWarning,
+                      stacklevel=2)
     if conf["max_concurrent"] and not (conf["max_concurrent"].isdigit()
                                        and int(conf["max_concurrent"]) > 0):
         raise ValueError(f"{path}: max_concurrent must be a positive integer or empty "
@@ -61,30 +113,51 @@ def read_conf(path: Path) -> dict[str, str]:
     return conf
 
 
+def job_class(job: Job, conf: dict[str, str]) -> str:
+    """"long" when the conf has time_long and the job's worst-case estimate exceeds long_hours
+    (default 1 h); "default" otherwise, also for a job without an estimate."""
+    if not conf.get("time_long") or job.worst_hours is None:
+        return "default"
+    limit = float(conf.get("long_hours") or DEFAULT_LONG_HOURS)
+    return "long" if job.worst_hours > limit else "default"
+
+
+def class_time(cls: str, conf: dict[str, str]) -> str:
+    """The SLURM time limit of a class: time_long for "long", time otherwise."""
+    return conf["time_long"] if cls == "long" else conf["time"]
+
+
 def job_line(job: Job) -> str:
-    """The shell line of one job: nothing when it is already done, otherwise run it from the
-    repository and mark it done on success."""
+    """The shell line of one job: nothing when it is already done (its marker records its
+    key), otherwise remove a stale marker (as the local runner's _clear does, so a failed
+    rerun leaves none), run the job from the repository and, on success, write the marker as
+    the local runner does (runner.write_marker: key, arguments, wall seconds)."""
     args = " ".join(shlex.quote(a) for a in job.args)
     done = shlex.quote(f"{job.prefix}.done")
-    line = (f"[ -e {done} ] || {{ cd {shlex.quote(str(REPO))} && bin/odsp {args} && "
-            f"touch {done}; }}")
+    key = job_key(job)
+    line = (f'[ "$(head -n 1 {done} 2>/dev/null)" = {key} ] || {{ cd {shlex.quote(str(REPO))} '
+            f"&& rm -f {done} && t0=$SECONDS && bin/odsp {args} && "
+            f"printf '%s\\n%s\\nwall_seconds %s\\n' {key} "
+            f'{shlex.quote(shlex.join(job.args))} "$((SECONDS - t0))" > {done}; }}')
     if "\n" in line:
         raise ValueError(f"{job.prefix}: a job's arguments must not contain line breaks")
     return line
 
 
-def _script(threads: int, lines: list[str], conf: dict[str, str], logs: Path, name: str) -> str:
+def _script(threads: int, lines: list[str], conf: dict[str, str], logs: Path, name: str,
+            time: str, job_name: str) -> str:
     limit = f"%{conf['max_concurrent']}" if conf.get("max_concurrent") else ""
     head = [
         "#!/bin/bash",
-        f"#SBATCH --job-name=odsp-t{threads}",
+        f"#SBATCH --job-name={job_name}",
         f"#SBATCH --array=1-{len(lines)}{limit}",
         "#SBATCH --ntasks=1",
         f"#SBATCH --cpus-per-task={threads}",
     ]
+    values = dict(conf, time=time)
     for key in ("partition", "account", "time", "mem"):
-        if conf.get(key):
-            head.append(f"#SBATCH --{key}={conf[key]}")
+        if values.get(key):
+            head.append(f"#SBATCH --{key}={values[key]}")
     head.append(f"#SBATCH --output={logs}/{name}_%A_%a.out")
     body = [
         "",
@@ -110,37 +183,78 @@ def _script(threads: int, lines: list[str], conf: dict[str, str], logs: Path, na
     return "\n".join(head + body) + "\n"
 
 
+@dataclass
+class Array:
+    """One array script: its tag (the file names' array_<tag>.sbatch / jobs_<tag>.txt), time
+    class, threads per task, time limit and jobs."""
+    tag: str
+    cls: str
+    threads: int
+    time: str
+    jobs: list[Job]
+
+    @property
+    def cpu_hours(self) -> float:
+        """The jobs' estimated CPU-h (hours x threads; jobs without an estimate count 0)."""
+        return sum((j.hours or 0.0) * j.threads for j in self.jobs)
+
+    @property
+    def max_hours(self) -> float | None:
+        """The largest worst-case estimate of its jobs; None when none has one."""
+        known = [j.worst_hours for j in self.jobs if j.worst_hours is not None]
+        return max(known) if known else None
+
+    @property
+    def unestimated(self) -> int:
+        return sum(j.hours is None for j in self.jobs)
+
+
+def plan_arrays(jobs: Sequence[Job], conf: dict[str, str]) -> list[Array]:
+    """The arrays write_arrays writes for `jobs`: grouped by class (default first) and thread
+    count, each group cut into chunks of at most max_array_size jobs (default 1000), in the
+    jobs' order within a group."""
+    size = int(conf.get("max_array_size") or DEFAULT_MAX_ARRAY_SIZE)
+    groups: dict[tuple[str, int], list[Job]] = {}
+    for j in jobs:
+        groups.setdefault((job_class(j, conf), j.threads), []).append(j)
+    out: list[Array] = []
+    for (cls, threads), group in sorted(groups.items(), key=lambda g: (g[0][0] != "default",
+                                                                      g[0][1])):
+        chunks = [group[i:i + size] for i in range(0, len(group), size)]
+        base = f"t{threads}" if cls == "default" else f"{cls}_t{threads}"
+        for k, chunk in enumerate(chunks, 1):
+            tag = base if len(chunks) == 1 else f"{base}_{k}"
+            out.append(Array(tag, cls, threads, class_time(cls, conf), chunk))
+    return out
+
+
 def write_arrays(jobs: Sequence[Job], conf: dict[str, str], out_dir: Path) -> list[Path]:
     """Write array scripts (and readable job lists) into `out_dir` for `jobs`, replacing the
     scripts and lists of an earlier call (already submitted scripts are unaffected: they carry
-    their own lines), and return the scripts. Each thread count gets array_t<n>.sbatch and
-    jobs_t<n>.txt, or, with more jobs than max_array_size (default 1000), array_t<n>_<k>.sbatch
-    and jobs_t<n>_<k>.txt for k = 1, 2, ... Each script requests --cpus-per-task=<n> and the
-    conf's partition, account, time and memory (an empty value leaves that line out), runs the
-    conf's setup line and then job line ${SLURM_ARRAY_TASK_ID} (a missing or out-of-range task
-    id exits 2); at most max_concurrent tasks run at once. Each job's output folder is created
-    here, so the tasks need not."""
+    their own lines), and return the scripts. The arrays are those of plan_arrays: per time
+    class and thread count array_t<n>.sbatch / jobs_t<n>.txt (default class) or
+    array_long_t<n>.sbatch / jobs_long_t<n>.txt (long class), with _<k> = 1, 2, ... appended
+    when a group has more jobs than max_array_size. Each script requests --cpus-per-task=<n>,
+    its class's time limit (time or time_long) and the conf's partition, account and memory
+    (an empty value leaves that line out), runs the conf's setup line and then job line
+    ${SLURM_ARRAY_TASK_ID} (a missing or out-of-range task id exits 2); at most max_concurrent
+    tasks run at once. Each job's output folder is created here, so the tasks need not."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    for old in (*out_dir.glob("jobs_t*.txt"), *out_dir.glob("array_t*.sbatch")):
+    for old in (*out_dir.glob("jobs_*.txt"), *out_dir.glob("array_*.sbatch")):
         old.unlink()
     logs = out_dir / "logs"
     logs.mkdir(exist_ok=True)
-    size = int(conf.get("max_array_size") or DEFAULT_MAX_ARRAY_SIZE)
-    groups: dict[int, list[Job]] = {}
-    for j in jobs:
-        groups.setdefault(j.threads, []).append(j)
     scripts: list[Path] = []
-    for threads, group in sorted(groups.items()):
-        for j in group:
+    for a in plan_arrays(jobs, conf):
+        for j in a.jobs:
             j.prefix.parent.mkdir(parents=True, exist_ok=True)
-        chunks = [group[i:i + size] for i in range(0, len(group), size)]
-        for k, chunk in enumerate(chunks, 1):
-            tag = f"t{threads}" if len(chunks) == 1 else f"t{threads}_{k}"
-            lines = [job_line(j) for j in chunk]
-            (out_dir / f"jobs_{tag}.txt").write_text("".join(l + "\n" for l in lines),
-                                                      encoding="utf-8")
-            script = out_dir / f"array_{tag}.sbatch"
-            script.write_text(_script(threads, lines, conf, logs, tag), encoding="utf-8")
-            scripts.append(script)
+        lines = [job_line(j) for j in a.jobs]
+        (out_dir / f"jobs_{a.tag}.txt").write_text("".join(l + "\n" for l in lines),
+                                                    encoding="utf-8")
+        script = out_dir / f"array_{a.tag}.sbatch"
+        name = f"odsp-t{a.threads}" if a.cls == "default" else f"odsp-{a.cls}-t{a.threads}"
+        script.write_text(_script(a.threads, lines, conf, logs, a.tag, a.time, name),
+                          encoding="utf-8")
+        scripts.append(script)
     return scripts

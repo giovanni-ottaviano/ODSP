@@ -7,14 +7,16 @@ import pytest
 from validation.models import MODELS
 from validation.theory import qvoter_pc
 
-from .smoke import run_smoke
+from .smoke import expected_dof, run_smoke
+
+CHECKS = ["qvoter.exact_finite_n", "qvoter.pc_q3", "qvoter.pc_q4"]
 
 
 def test_qvoter_smoke(tmp_path, odsp_bin):
     assert "qvoter" in MODELS
-    rows = run_smoke(tmp_path, odsp_bin, "qvoter",
-                     ["qvoter.exact_finite_n", "qvoter.pc_q3", "qvoter.pc_q4"])
+    rows = run_smoke(tmp_path, odsp_bin, "qvoter", CHECKS)
     predicted = {r["check"]: float(r["predicted"]) for r in rows}
+    assert all(float(r["dof"]) == expected_dof(r, 3) for r in rows)  # R16: 4 chains at smoke
     assert predicted["qvoter.exact_finite_n"] == 1.0
     assert predicted["qvoter.pc_q3"] == pytest.approx(qvoter_pc(3), abs=1e-12)   # 1/3
     assert predicted["qvoter.pc_q4"] == pytest.approx(qvoter_pc(4), abs=1e-12)   # 3/11

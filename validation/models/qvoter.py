@@ -29,8 +29,9 @@ from odspy.helpers import stationary_caveats
 from odspy.io import Table
 from odspy.plots.style import color, finish, new_fig
 
-from validation.analysis import Ratio, ratio_check, save_figure, weighted_ratio
-from validation.core import Check, Run
+from validation.analysis import (R17_CAVEAT, Ratio, chains_dof, ratio_check, save_figure,
+                                 weighted_ratio)
+from validation.core import Check, Run, job_hours
 from validation.theory import (qvoter_independence_rates, qvoter_mean_field_m, qvoter_pc,
                                stationary_distribution)
 
@@ -94,15 +95,20 @@ def _stationary(q: int, chains: int, samples: int, interval: int, burn: int,
 def runs(scale: str) -> list[Run]:
     s = SCALE[scale]
     N, grid, chains, samples, interval, burn, threads = s["finite_n"]
+    # time estimates: every chain runs burn-in + samples x interval sweeps of N updates
     out = [Run("finite_n", _stationary(FINITE_N_Q, chains, samples, interval, burn, "--n", str(N),
                                        "--sweep", "p=" + _values(grid)),
-               seed=SEEDS["finite_n"], threads=threads)]
+               seed=SEEDS["finite_n"], threads=threads,
+               hours=job_hours(burn + samples * interval, N, chains, threads))]
     Ns, grids, chains, samples, interval, burn, threads = s["pc"]
     for q, grid in grids.items():
+        # one estimate per point: --sweep n (outer) x --sweep2 p (inner)
+        hours = tuple(job_hours(burn + samples * interval, n, chains, threads)
+                      for n in Ns for _ in grid)
         out.append(Run(f"pc_q{q}", _stationary(q, chains, samples, interval, burn,
                                                "--sweep", "n=" + _values(Ns),
                                                "--sweep2", "p=" + _values(grid)),
-                       seed=SEEDS[f"pc_q{q}"], threads=threads))
+                       seed=SEEDS[f"pc_q{q}"], threads=threads, hours=hours))
     return out
 
 
@@ -171,8 +177,11 @@ def _finite_n(scale: str, data: Path, figures: Path) -> Check:
                                 f"chain), q = {q}, weighted over p",
                        sizes=f"N={N} (complete), p={p.min():g}..{p.max():g} ({p.size} points)",
                        statistics=f"{chains} chains x {t.provenance.config.get('samples')} samples "
-                                  "per p; leave-one-chain-out jackknife",
+                                  "per p; leave-one-chain-out jackknife, Student-t dof = chains - "
+                                  f"1 = {chains_dof(chains):g} (conservative for the weighted "
+                                  "ratio)",
                        warnings=stationary_caveats(t), report_consistency=True,
+                       dof=chains_dof(chains),
                        figure=save_figure(fig, figures, name))
 
 
@@ -207,6 +216,7 @@ def _pc(scale: str, data: Path, figures: Path, q: int) -> Check:
                                                         else "none")
                       for c in crossings)
     warns.append(f"crossings of every pair (drift towards p_c from below expected): {drift}")
+    warns.append(R17_CAVEAT)
     ex = exact_crossing(int(largest[0]), int(largest[1]), q, grid)
     sigma_off = (ex - pc) / best.err
     warns.append(f"exact finite-N chain: the N = {largest[0]:g}/{largest[1]:g} Binder curves "
@@ -244,8 +254,11 @@ def _pc(scale: str, data: Path, figures: Path, q: int) -> Check:
                  source="qvoter_independence",
                  sizes="N=" + _values(Ns) + f" (complete), p={min(grid):g}..{max(grid):g}",
                  statistics=f"{chains} chains x {t.provenance.config.get('samples')} samples per "
-                            f"point; crossing error from {N_BOOT} parametric bootstrap draws",
-                 warnings=warns, figure=save_figure(fig, figures, name))
+                            f"point (leave-one-chain-out errors); crossing error from {N_BOOT} "
+                            f"parametric bootstrap draws; Student-t dof = chains - 1 = "
+                            f"{chains_dof(chains):g} (conservative for a crossing)",
+                 warnings=warns, figure=save_figure(fig, figures, name),
+                 dof=chains_dof(chains))
 
 
 def analyse(scale: str, data: Path, figures: Path) -> list[Check]:

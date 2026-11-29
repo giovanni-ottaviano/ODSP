@@ -53,7 +53,7 @@ from odspy.io import Table
 from odspy.plots.style import color, finish, new_fig
 
 from validation.analysis import exponent_check, plot_exponent, save_figure
-from validation.core import Check, Run
+from validation.core import Check, Run, job_hours
 from validation.theory import MAJORITY_STRIPE_PROBABILITY
 
 NAME = "majority"
@@ -103,6 +103,13 @@ def stripes_cap(L: int, replicas: int, sizes: int) -> int:
     return math.ceil(tau * math.log(sizes * replicas * P_DIAGONAL / CAPPED_EXPECTED))
 
 
+def stripes_sweeps(L: int) -> float:
+    """Expected sweeps of one stripes replica, for the time estimate (Run.hours): coarsening to
+    absorption ~0.4 L^2 (5.4 CPU-s per replica measured at L = 128, Task 10) plus the
+    P_DIAGONAL replicas that decay from a diagonal stripe in TAU_DIAG L^3."""
+    return 0.4 * L * L + P_DIAGONAL * TAU_DIAG * L ** 3
+
+
 def _base(L: int) -> tuple[str, ...]:
     return ("--model", "majority", "--tie", "random", "--task", "ensemble", "--graph", "lattice",
             "--dims", f"{L}x{L}", "--boundary", "periodic", "--init", "bernoulli", "--up", "0.5")
@@ -113,15 +120,21 @@ def runs(scale: str) -> list[Run]:
     out = []
     n = len(s["stripes"])
     for L, R, block, threads in s["stripes"]:
-        out.append(Run(f"stripes_L{L}", _base(L) + ("--steps", str(stripes_cap(L, R, n)),
+        cap = stripes_cap(L, R, n)
+        hours = job_hours(stripes_sweeps(L), L * L, block or R, threads)
+        # worst case (the time class): one replica of the job runs to the cap, alone on a thread
+        worst = hours + job_hours(cap, L * L, 1, 1)
+        out.append(Run(f"stripes_L{L}", _base(L) + ("--steps", str(cap),
                                                     "--observables", "stripes",
                                                     "--replicas", str(R)),
-                       seed=SEEDS["stripes"] + L, threads=threads, block=block))
+                       seed=SEEDS["stripes"] + L, threads=threads, block=block, hours=hours,
+                       worst_hours=worst))
     L, R, block, threads = s["coarsening"]
     out.append(Run("coarsening", _base(L) + ("--steps", str(L * L // WINDOW_DIVISOR),
                                              "--log-times", "10", "--observables", "rho,length",
                                              "--save-trajectories", "true", "--replicas", str(R)),
-                   seed=SEEDS["coarsening"], threads=threads, block=block))
+                   seed=SEEDS["coarsening"], threads=threads, block=block,
+                   hours=job_hours(L * L // WINDOW_DIVISOR, L * L, block or R, threads)))
     return out
 
 

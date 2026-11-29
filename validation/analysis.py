@@ -26,6 +26,48 @@ from validation.core import Check
 
 P_THRESHOLD = 0.01      # below this p-value a ratio's points are called inconsistent
 
+# Ruling R17 (user decision): a crossing or threshold row reports the value at the largest
+# size(s) as measured, every size's (or pair's) value as the drift, and this caveat.
+R17_CAVEAT = ("ruling R17: the value at the largest size is reported as measured, without "
+              "extrapolation; a residual finite-size shift may remain")
+
+
+def chains_dof(chains: int) -> float:
+    """The Student-t degrees of freedom of a leave-one-chain-out error over `chains`
+    independent chains (ruling R16): chains - 1; infinity (Gaussian) for a single chain, whose
+    errors come from many jackknife blocks instead."""
+    return float(chains - 1) if chains > 1 else math.inf
+
+
+def fit_dof(r: FitResult, points_dof: float = math.inf) -> float:
+    """The Student-t degrees of freedom of a fit parameter's error (ruling R16a): an ordinary
+    chi2 fit whose errors were scaled by sqrt(chi2/nu) for misfit (r.scaled) rests on its nu
+    residual degrees of freedom, so min(points_dof, nu); an unscaled fit keeps the points'
+    dof; a Hotelling (bootstrap time-series) fit, whose errors come from the replicas, keeps
+    the points' dof too."""
+    if r.scaled and r.chi2_expected is None and r.dof is not None and r.dof > 0:
+        return min(points_dof, float(r.dof))
+    return points_dof
+
+
+def weak_fit_warning(r: FitResult, dof: float) -> list[str]:
+    """R16a: a scaled fit left with nu <= 2 residual degrees of freedom is a weak test."""
+    if r.scaled and r.chi2_expected is None and r.dof <= 2:
+        return [f"weak test: the error was scaled for misfit and rests on nu = {r.dof:g} residual "
+                f"degree(s) of freedom (Student-t p with {dof:g} dof)"]
+    return []
+
+
+def one_sided_verdict(c: Check, claim: str) -> str:
+    """The warning that states a one-sided check's outcome from its one-sided p (ruling R16):
+    `claim` is the inequality tested, e.g. "b < 0"."""
+    dof = "∞" if math.isinf(c.dof) else f"{c.dof:g}"
+    stat = f"one-sided p = {c.p:.2g} (sigma = {c.sigma:+.1f}, dof {dof})"
+    if c.flagged:
+        return (f"ONE-SIDED CHECK FAILED: {claim} not established: {stat}, not below "
+                f"{c.p_threshold:.2g}")
+    return f"one-sided check passed: {claim}, {stat} < {c.p_threshold:.2g}"
+
 
 @dataclass
 class Ratio:
@@ -103,10 +145,11 @@ def replica_ratio(V, exact) -> Ratio:
 
 def ratio_check(ratio: Ratio, *, model: str, check: str, quantity: str, source: str, sizes: str,
                 statistics: str, warnings: Sequence[str] = (), figure: str | None = None,
-                report_consistency: bool = False) -> Check:
+                report_consistency: bool = False, dof: float = math.inf) -> Check:
     """A Check of a weighted ratio against 1 (exact). Points inconsistent with one common
     ratio (p < P_THRESHOLD) are flagged in the warnings; the error is not inflated. With
-    `report_consistency` the consistency statistic is reported even when it is fine."""
+    `report_consistency` the consistency statistic is reported even when it is fine. `dof`:
+    the degrees of freedom of the points' errors (Check.dof)."""
     warns = list(warnings) + list(ratio.warnings)
     stat = f"{ratio.statistic} = {ratio.chi2:.3g}/{ratio.dof}, p = {ratio.p_value:.2g}" \
         if ratio.p_value is not None else ""
@@ -116,7 +159,7 @@ def ratio_check(ratio: Ratio, *, model: str, check: str, quantity: str, source: 
         warns.append(f"ratios inconsistent across points: {stat}")
     return Check(model=model, check=check, quantity=quantity, measured=ratio.value,
                  error=ratio.error, predicted=1.0, predicted_error=0.0, source=source,
-                 sizes=sizes, statistics=statistics, warnings=warns, figure=figure)
+                 sizes=sizes, statistics=statistics, warnings=warns, figure=figure, dof=dof)
 
 
 def fit_quality(r: FitResult) -> list[str]:
@@ -138,13 +181,18 @@ def fit_quality(r: FitResult) -> list[str]:
 
 def exponent_check(r: FitResult, predicted: float, *, model: str, check: str, quantity: str,
                    source: str, sizes: str, statistics: str, param: str = "b",
-                   warnings: Sequence[str] = (), figure: str | None = None) -> Check:
+                   warnings: Sequence[str] = (), figure: str | None = None,
+                   dof: float = math.inf) -> Check:
     """A Check of fit parameter `param` (the exponent b of "power" / "power+c") against an exact
-    prediction; the fit's warnings and quality follow the caller's warnings."""
+    prediction; the fit's warnings and quality follow the caller's warnings. `dof`: the
+    degrees of freedom of the fitted points' errors; the row's dof is fit_dof (R16a: the fit's
+    nu when its error was scaled for misfit, with a weak-test warning when nu <= 2)."""
+    row_dof = fit_dof(r, dof)
     return Check(model=model, check=check, quantity=quantity, measured=r.params[param],
                  error=r.errors[param], predicted=float(predicted), predicted_error=0.0,
                  source=source, sizes=sizes, statistics=statistics,
-                 warnings=list(warnings) + fit_quality(r), figure=figure)
+                 warnings=list(warnings) + fit_quality(r) + weak_fit_warning(r, row_dof),
+                 figure=figure, dof=row_dof)
 
 
 def save_figure(fig: Figure, figures: Path, name: str) -> str:

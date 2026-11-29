@@ -69,6 +69,7 @@ def test_boundedconfidence_smoke(tmp_path, odsp_bin):
     k = by["hk.clusters"]
     assert k["source"] == "hk_clusters"
     assert k["one_sided"] == "below"                            # "slightly fewer than 1/(2 eps)"
+    assert "one-sided p" in k["warnings"] and "by 3 errors" not in k["warnings"]
     assert "2 eps" in k["quantity"]
     assert "detects overcounting only" in k["quantity"]
     assert "synchronous" in k["quantity"]                         # BHT's scheme

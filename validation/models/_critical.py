@@ -60,8 +60,9 @@ from odspy.helpers import stationary_caveats
 from odspy.io import Table
 from odspy.plots.style import color, finish, new_fig
 
-from validation.analysis import exponent_check, plot_exponent, save_figure
-from validation.core import Check, Run
+from validation.analysis import (R17_CAVEAT, chains_dof, exponent_check, plot_exponent,
+                                 save_figure)
+from validation.core import Check, Run, job_hours
 
 N_BOOT = 2000           # parametric bootstrap draws (crossings, slopes, peaks)
 N_BOOT_COLLAPSE = 200   # bootstrap re-minimisations of the collapse
@@ -184,7 +185,9 @@ def fss_runs(model: Model, scale: str) -> list[Run]:
                              model.observable, "--burn-in", str(burn), "--samples", str(samples),
                              "--interval", str(interval), "--replicas", str(s.chains),
                              "--sweep", f"{model.control}=" + ",".join(f"{T:.12g}" for T in temps))
-        out.append(Run(run_name(L), args, seed=model.seed + L, threads=s.threads))
+        # every chain runs burn-in + samples x interval sweeps of L^2 updates
+        hours = job_hours(burn + samples * interval, L * L, s.chains, s.threads)
+        out.append(Run(run_name(L), args, seed=model.seed + L, threads=s.threads, hours=hours))
     return out
 
 
@@ -288,10 +291,21 @@ class Data:
     def sizes_text(self) -> str:
         return "L=" + ",".join(str(L) for L in self.stats.sizes)
 
+    @property
+    def dof(self) -> float:
+        """The Student-t degrees of freedom of the rows (ruling R16): chains - 1 of the
+        leave-one-chain-out point errors, kept for the crossings, unscaled fits and collapse
+        built on those points; an exponent fit whose errors were scaled for misfit takes
+        min(chains - 1, its nu) (R16a, analysis.fit_dof)."""
+        return chains_dof(self.stats.chains)
+
     def statistics(self, what: str) -> str:
         s = self.stats
         return (f"{s.chains} chains per point, ~{s.n_eff} independent samples per point "
-                f"(burn-in {s.burn_tau:g} tau); errors leave-one-chain-out; {what}")
+                f"(burn-in {s.burn_tau:g} tau); errors leave-one-chain-out, Student-t dof = "
+                f"chains - 1 = {self.dof:g} for the points and the quantities built on them "
+                f"(a fit whose errors were scaled for misfit takes min({self.dof:g}, its nu), "
+                f"R16a); {what}")
 
 
 def burn_in_caveat(table: Table) -> str | None:
@@ -374,6 +388,7 @@ def crossing_checks(d: Data, figures: Path, binder_target=None,
                                                         else "none")
                       for c, e in rows)
     warns.append(f"crossings of every pair (finite-size drift): {drift}")
+    warns.append(R17_CAVEAT)
     warns.append(m.corrections)
     warns += d.caveats
     statistics = d.statistics(f"crossing errors from {N_BOOT} parametric bootstrap draws")
@@ -408,7 +423,7 @@ def crossing_checks(d: Data, figures: Path, binder_target=None,
                                  f"{b.size:g}",
                         measured=best.x, error=best.err, predicted=m.tc,
                         predicted_error=m.tc_error, source=m.tc_source, sizes=d.sizes_text,
-                        statistics=statistics, warnings=list(warns),
+                        statistics=statistics, warnings=list(warns), dof=d.dof,
                         figure=figure(name, "x", m.tc, m.tc_error,
                                       f"{m.tc_kind} {sym}_c = {m.tc:.6g}")))
     if binder_target is not None:
@@ -422,6 +437,7 @@ def crossing_checks(d: Data, figures: Path, binder_target=None,
                             measured=best.y, error=y_err, predicted=U, predicted_error=U_err,
                             source=source, sizes=d.sizes_text, statistics=statistics,
                             warnings=([binder_note] if binder_note else []) + list(warns),
+                            dof=d.dof,
                             figure=figure(name, "y", U, U_err, f"U* = {U:.5f} (L -> inf)")))
     return checks, best.x
 
@@ -461,7 +477,7 @@ def _exponent(d: Data, figures: Path, r, predicted: float, name: str, quantity: 
     return exponent_check(rr, predicted, model=m.name, check=name, quantity=quantity,
                           source=source, sizes=d.sizes_text + f" (fit L >= {s.fit_from})",
                           statistics=d.statistics(what), warnings=warns,
-                          figure=save_figure(fig, figures, name))
+                          figure=save_figure(fig, figures, name), dof=d.dof)
 
 
 def critical_point_shift(sizes, values, errors, dlog_dx, delta: float, nu: float,
@@ -668,5 +684,6 @@ def collapse_checks(d: Data, figures: Path, xc0: float, nu0: float) -> list[Chec
                          measured=getattr(res, key), error=res.errors.get(key, math.nan),
                          predicted=pred, predicted_error=0.0,
                          source=m.tc_source if key == "xc" else m.exp_source, sizes=sizes,
-                         statistics=statistics, warnings=list(warns), figure=figure(name)))
+                         statistics=statistics, warnings=list(warns), figure=figure(name),
+                         dof=d.dof))
     return out

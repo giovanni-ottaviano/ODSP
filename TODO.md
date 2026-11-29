@@ -173,8 +173,9 @@ series above exists.
   Measure first; compiler flags gave nothing.
 - **Wolff cluster algorithm (M).** For Ising/Potts near T_c, only if equilibrium
   criticality is part of the research.
-- **Hysteresis / annealing protocols (M).** Slowly varying a parameter, for
-  first-order transitions (q-voter q > 5, Potts q > 4).
+- **Hysteresis / annealing protocols (M). Next, after the validation campaign.**
+  Slowly varying a parameter, for first-order transitions (q-voter q > 5,
+  Potts q > 4), which the campaign does not cover.
 - ~~**Initial opinions from a file (S).**~~ Done 2026-10-16: `--init file
   --init-path F [--init-fill random|x]`, nodes by edge-list label or index.
 - **Static library for non-template code (M).** Edge lists, generators, I/O,
@@ -273,3 +274,33 @@ blocks use; each was judged safe to leave. Effort S unless noted.
   `__import__` gone; C++ driver-test helpers in `tests/DriverTestHelpers.hpp`;
   Python synthetic curves in `python/tests/synthetic.py` (no `sys.path`); two
   conditional assertions made unconditional (one had hidden an untested case).
+
+## Validation campaign (done 2026-11-29)
+
+`validation/` (see its README): every model against published theory, 44 checks,
+small scale locally (~45 min at 10 threads), full scale as SLURM arrays (~3700
+CPU-h estimated). Next: the hysteresis / annealing protocol above (first-order
+transitions). Open items found along the way:
+
+- **rf-voter performance (S–M).** Measured in the timing stage (Task 12): the
+  rejection-free voter is slower than the plain voter for rho >~ 0.05, for two
+  reasons: its direct regime costs ~25-30% more per sweep (extra bookkeeping),
+  and its jump regime is entered when rho first dips below 0.1 within a sweep
+  and then held by the hysteresis (p 0.1 / 0.2 in
+  `RejectionFreeVoterModel.hpp`, whose comment says otherwise) at ~2.2x the
+  voter's cost on the 2D plateau. Possible fixes: switch to jumps only below
+  rho ~ 0.03-0.05, merge the `_flip` loop into `_apply`, precompute
+  threshold x N, fix the header comment. A fix changes the rf-voter's random
+  stream after a switch: rerun the rfvoter check and the timing stage after it.
+- **`length` observable bias (S).** G(r) subtracts each sample's m^2, which
+  biases the correlation length low in finite systems as domains grow (the
+  majority coarsening uses 1/rho instead; b = 0.459 from `length` against
+  ~0.49 from 1/rho). Subtract the ensemble m^2, or document the estimator.
+- **Sign changes per chain (S).** A driver quantity counting the sign changes
+  of x in each stationary chain: chains that never change sign are invisible
+  to the current rare-sign-change note (tau(x) ~ tau(|x|) then).
+- **Reproducibility note.** Trajectories depend on the C++ standard library's
+  distributions and `std::shuffle` (e.g. `uniform_int_distribution`, the HK
+  sweep orders): the same seed gives the same results with the same library,
+  not across libstdc++ / libc++ / MSVC. State it in the paper; a portable
+  generator layer would remove it.

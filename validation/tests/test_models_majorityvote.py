@@ -10,7 +10,7 @@ import pytest
 from validation.models import MODELS
 from validation.theory import ISING_BINDER, ISING_EXPONENTS, MV_QC
 
-from .smoke import run_smoke
+from .smoke import expected_dof, run_smoke
 
 CHECKS = ["mv.qc", "mv.binder", "mv.inv_nu", "mv.gamma_nu", "mv.beta_nu"]
 
@@ -25,6 +25,8 @@ def test_mv_smoke(tmp_path, odsp_bin):
     assert predicted["mv.qc"] == pytest.approx(MV_QC[0], abs=1e-12)
     assert float(by["mv.qc"]["predicted_error"]) == pytest.approx(MV_QC[1])
     assert by["mv.qc"]["source"] == "mv_qc"
+    # R16: 8 chains; R16a: a fit whose errors were scaled takes min(7, its nu)
+    assert all(float(by[n]["dof"]) == expected_dof(by[n], 7) for n in CHECKS)
     assert "q_c from the Binder crossing" in by["mv.qc"]["quantity"]
     # R14: U* of the 2D Ising class (periodic square lattice), universal within the class
     assert predicted["mv.binder"] == pytest.approx(ISING_BINDER[0], abs=1e-12)

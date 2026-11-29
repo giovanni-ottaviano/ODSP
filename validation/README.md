@@ -16,7 +16,7 @@ python/.venv/bin/python -m validation.campaign <stage> --scale <scale> [options]
 | scale   | what for                                    | where           |
 |---------|---------------------------------------------|-----------------|
 | `smoke` | seconds; the pipeline under pytest          | any machine     |
-| `small` | about an hour; a regression check           | one machine     |
+| `small` | ~45 min at 10 threads; a regression check   | one machine     |
 | `full`  | production statistics and sizes             | a SLURM cluster |
 
 All three come from one definition per model (only sizes and statistics differ), so the
@@ -64,9 +64,27 @@ Each run is split into jobs:
   stationary run without `--sweep`, whose samples and histogram `merge` copies as they are).
 
 Every job gets `--seed`, `--threads` and `--csv results/<scale>/<model>/parts/<run>/p<point>_b<first>`.
-A job is **done** when `<prefix>.done` exists: it is written only when odsp exits with 0, so
-an interrupted or failed job is simply run again by the next `run` (its partial outputs are
-removed first). Locally, each job's output goes to `<prefix>.log`.
+A job is **done** when `<prefix>.done` exists and its first line is the job's key,
+`sha256:` and the hash of its odsp arguments (without `--csv`, so a moved results root keeps
+its jobs done). The marker is written only when odsp exits with 0, so an interrupted or failed
+job is simply run again by the next `run` (its partial outputs are removed first). A job whose
+arguments changed since it ran (a model's settings edited) is **stale**: not done, run again by
+`run` and listed again by `slurm`, and `status` counts it as stale; there is nothing to delete
+by hand. Markers written before job keys existed are stale too (a one-time rerun). The
+driver binary is not part of the key: after rebuilding `bin/odsp` with a change that affects
+results, rerun with `--force` (or remove the affected `.done` markers). The marker
+also holds the arguments and `wall_seconds`, the job's wall time, which can be compared with the
+model's estimate. Locally, each job's output goes to `<prefix>.log`.
+
+Each run may carry the model's estimate of its jobs' wall time (`Run.hours`, one value or one
+per sweep point, and `Run.worst_hours` for jobs with a long tail, e.g. a replica that may run
+to the step cap), computed at 2·10⁷ single-site updates per second per thread
+(`core.UPDATE_RATE`, the figure the model tasks estimated with). `list` prints them and the
+estimated CPU-h per model; `slurm` uses them for the time classes. The small run measured
+0.4–0.9 of the estimate for most models (voter ~0.5, majority ~0.4, Ising/MV ~0.7), 1.1–1.6
+for q-voter, nonlinear voter and Potts (the Potts L = 48 points 1.3): the estimates are
+conservative for the long jobs except Potts, whose L = 192 points (4.2 h estimated) may take
+~5.5 h.
 
 `merge` joins a run's jobs with `odspy.merge` into `results/<scale>/<model>/<run>`, which
 odspy then reads as if it came from one run. A merge is redone only when a job finished after
@@ -87,43 +105,71 @@ python/.venv/bin/python -m validation.campaign status --scale small
 ```
 
 `run` can be interrupted and started again: it runs only the jobs not done, merges only
-what changed and re-analyses.
+what changed and re-analyses. Interrupting kills the running jobs (they restart from scratch
+next time), so a run cut into short slices (e.g. `timeout -s INT 165 ... run`) needs slices
+longer than its longest job: at small scale the majority-vote L = 64 points take ~150 s each
+(on 2 threads, 5 at once), every other job under 90 s.
+
+Measured small-scale cost (2026-11-29, a 12-core VM, `--threads 10`): 3781 jobs, 7.2
+thread-hours in total (per model, in thread-minutes: bounded confidence 240, MV 49, Potts 32,
+Sznajd 24, voter 24, Ising 24, q-voter 21, majority 16, the rest under 2), so about 45 minutes
+of wall time at 10 threads when run uninterrupted. The run here, cut into 165 s slices, took
+~69 min, read from the time stamps of `log.txt` and of the markers: 11-26 15:14:32 to ~15:54
+(14 slices), 11-29 21:09:35 to 21:25:39 (the MV L = 64 points, run two at a time after a
+failed slice; ~6 min of it lost to killed attempts) and 21:25:54 to 21:39:35 (5 slices and
+the analysis). Merging and analysing all 44 checks takes ~30 s.
 
 ## On a SLURM cluster
 
 1. Build `bin/odsp` on the cluster, and create the Python environment (`python/.venv`) as in
    the main README.
 2. Copy `validation/slurm.conf.example` to `validation/slurm.conf` and edit it (the file is
-   not tracked by git). Keys (all but `max_array_size` required; all but `time` may be
-   empty, which leaves that line out):
+   not tracked by git). Keys (all but `time_long`, `long_hours` and `max_array_size`
+   required; all but `time` may be empty, which leaves that line out):
 
    | key              | meaning |
    |------------------|---------|
    | `partition`      | `#SBATCH --partition` |
    | `account`        | `#SBATCH --account` |
-   | `time`           | wall-time limit of one array task (one job), `#SBATCH --time` |
+   | `time`           | wall-time limit of one array task (one job) of the default class, `#SBATCH --time` |
+   | `time_long`      | optional: the limit of the long class (jobs estimated above `long_hours`); without it every job uses `time` |
+   | `long_hours`     | optional, default 1: jobs whose estimated wall time (worst case where the model gives one) exceeds this many hours go to the long class |
    | `mem`            | memory per task, `#SBATCH --mem` |
    | `max_concurrent` | at most this many tasks of one array at once, `--array=1-n%max` |
    | `max_array_size` | optional, default 1000: at most this many jobs per array script; keep it below the cluster's `MaxArraySize` (`scontrol show config \| grep MaxArraySize`, 1001 by default) |
    | `setup`          | one shell line run before the job, e.g. `module load gcc` |
 
-   `time` is one limit for every array, so it must cover the longest job of the scale. A
-   job that hits it is killed and run again from the start by the next `slurm` call (jobs
-   do not checkpoint). At full scale the longest jobs are the finite-size-scaling points at
-   the largest size, 16 chains on 8 threads (two rounds of chains), estimated at 2e7
-   single-site updates per second per thread: majority vote L = 256 about 11 h, Ising
-   L = 256 about 5.5 h, Potts L = 192 about 4.2 h. The zero-temperature majority-rule stripe
-   blocks at L = 256 (20 replicas on 2 threads) usually take 20-60 min, but a replica caught in
-   a long-lived diagonal stripe (decay time ~ 0.06 L^3 sweeps, about 55 min at L = 256) runs
-   alone: the slowest of the ~400 such replicas is expected near 5.5 h, and a replica that runs
-   to the step cap (1.23e7 sweeps, chosen so that fewer than 0.01 replicas of the whole run are
-   expected to reach it) takes about 11.2 h, the worst case of that job. If such a job is killed
-   by the time limit, it would time out again with the same seed: run its line from
-   `jobs_t2.txt` by hand without a limit, or lower the cap (`TAU_DIAG` or `CAPPED_EXPECTED` in
-   `validation/models/majority.py`) and run `slurm` again, which reruns that whole size (a capped replica counts
-   as not frozen in stripes and is reported in the row). Every other job takes under 1 h. Ask for
-   at least 24 h (twice the longest) on dedicated nodes, and up to 55 h (five times) on
-   shared or virtualised nodes: slowdowns of up to 5x were seen on a local virtual machine.
+   **Time classes.** Jobs are split by their estimated wall time (`Run.hours`, see
+   [How a run becomes jobs](#how-a-run-becomes-jobs)) so that the few long jobs do not force
+   every short one to request a long limit: jobs estimated above `long_hours` go to separate
+   arrays (`array_long_t<n>.sbatch`) that request `time_long`, every other job (and any job
+   without an estimate) requests `time`. With the example conf (`time = 04:00:00`,
+   `time_long = 2-00:00:00`, `long_hours = 1`) the full scale gives:
+
+   | array | jobs | threads | class / limit | estimated CPU-h | longest job (estimate) |
+   |---|---|---|---|---|---|
+   | `array_t1_1`, `_2`, `_3` | 1000, 1000, 865 | 1 | default, 4 h | 30, 86, 79 | 0.8 h (HK ordered, N = 10⁴, worst case) |
+   | `array_t4` | 896 | 4 | default, 4 h | 253 | 0.7 h |
+   | `array_t8` | 108 | 8 | default, 4 h | 88 | 0.6 h (MV L = 128) |
+   | `array_long_t2` | 500 | 2 | long, 2 days | 623 | 12 h worst case (majority stripes L = 256; typically 20–60 min) |
+   | `array_long_t4` | 76 | 4 | long, 2 days | 1010 | 4.2 h (voter, largest sizes) |
+   | `array_long_t8` | 27 | 8 | long, 2 days | 1500 | 11 h (MV L = 256; Ising L = 256 5.5 h, Potts L = 192 4.2 h) |
+
+   4472 jobs, about 3700 CPU-h. `slurm` logs this table for the jobs not yet done and warns
+   when an estimate exceeds its class's limit. The default class's 4 h is 4x its longest
+   estimate and the long class's 2 days 4x the longest one: ask for more on shared or
+   virtualised nodes (slowdowns of up to 5x were seen on a local virtual machine). A job that
+   hits the limit is killed and run again from the start by the next `slurm` call (jobs do not
+   checkpoint). The majority-rule stripe blocks at L = 256 (20 replicas on 2 threads) usually
+   take 20–60 min, but a replica caught in a long-lived diagonal stripe (decay time ~ 0.06 L³
+   sweeps, about 55 min at L = 256) runs alone: the slowest of the ~400 such replicas is
+   expected near 5.5 h, and a replica that runs to the step cap (1.23·10⁷ sweeps, chosen so that
+   fewer than 0.01 replicas of the whole run are expected to reach it) takes about 11.2 h, the
+   worst case of that job. If such a job is killed by the time limit it would time out again
+   with the same seed: run its line from `jobs_long_t2.txt` by hand without a limit, or lower
+   the cap (`TAU_DIAG` or `CAPPED_EXPECTED` in `validation/models/majority.py`) and run `slurm`
+   again, which reruns that whole size (a capped replica counts as not frozen in stripes and is
+   reported in the row).
 
 3. Write the arrays and submit every script it lists:
 
@@ -133,18 +179,22 @@ what changed and re-analyses.
    sbatch validation/results/full/slurm/array_t4.sbatch     # one array per thread count
    ```
 
-   Jobs are grouped by thread count, and a group with more than `max_array_size` jobs is
-   cut into several scripts, `array_t<n>_1.sbatch`, `array_t<n>_2.sbatch`, ... Each script
-   requests `--cpus-per-task=<n>` and carries its own job list: task i runs line i,
+   Jobs are grouped by time class and thread count, and a group with more than
+   `max_array_size` jobs is cut into several scripts, `array_t<n>_1.sbatch`,
+   `array_t<n>_2.sbatch`, ... (`array_long_t<n>...` for the long class). Each script requests
+   `--cpus-per-task=<n>` and its class's limit, and carries its own job list: task i runs line i,
 
    ```
-   [ -e <prefix>.done ] || { cd <repo> && bin/odsp <args> && touch <prefix>.done; }
+   [ "$(head -n 1 <prefix>.done 2>/dev/null)" = <key> ] || { cd <repo> && rm -f <prefix>.done && t0=$SECONDS &&
+     bin/odsp <args> && printf '%s\n%s\nwall_seconds %s\n' <key> '<args>' "$((SECONDS - t0))" > <prefix>.done; }
    ```
 
-   so a job already done is skipped, and a task id outside the list exits with an error.
+   (one line), so a job already done with the same arguments is skipped, a stale marker is
+   removed before the job runs (a failed rerun leaves none), the marker is the one the local
+   runner writes, and a task id outside the list exits with an error.
    Because sbatch keeps a copy of the script, a later `slurm` call (which rewrites the
    scripts in `results/full/slurm/`) cannot change what already submitted arrays run.
-   `jobs_t<n>[_<k>].txt` is a readable copy of each script's list. Task output goes to
+   `jobs_[long_]t<n>[_<k>].txt` is a readable copy of each script's list. Task output goes to
    `results/full/slurm/logs/`.
 4. When the arrays have finished (or been cancelled; a job still running in an old array
    is not done yet and would be listed again), `status` shows what is done. Run `slurm`
@@ -163,15 +213,40 @@ Under `results/<scale>/` (not tracked by git):
 - `<model>/<run>_*.csv`, `<model>/<run>_config.txt`: the merged runs;
 - `figures/`: one figure per check;
 - `summary.csv` (full precision: model, check, quantity, measured, error, predicted,
-  predicted_error, source, sigma, tolerance_sigma, one_sided, sizes, statistics, warnings,
-  figure) and `summary.md` (the same as a table; `!` marks |σ| above the check's tolerance);
+  predicted_error, source, sigma, dof, p, tolerance_sigma, one_sided, sizes, statistics,
+  warnings, figure) and `summary.md` (the same as tables with a caption: the checks against a
+  predicted value, `!` after p when it is below the threshold, then the qualitative
+  (one-sided) checks with their one-sided p);
 - `log.txt`: what every `run`, `slurm`, `merge` and `analyse` did, skipped or failed.
 
-σ = (measured − predicted) / hypot(error, predicted error). At full scale the table reports
-σ; at smoke and small scale it doubles as a regression check against each check's stated
-tolerance. A one-sided check (`Check.one_sided = "below"`, e.g. an exponent that must be
-negative where no value is predicted) passes only when σ is below minus its tolerance and is
-marked `!` otherwise; the table says "one-sided" next to its σ.
+σ = (measured − predicted) / hypot(error, predicted error). **dof** (`Check.dof`) is the number
+of degrees of freedom of the error (rulings R16, R16a): ∞ (Gaussian) for binomial errors and
+errors over many independent replicas; chains − 1 for the leave-one-chain-out errors of a few
+Markov chains (Ising, Potts, majority vote, q-voter, noisy voter), kept for the crossings,
+collapses, weighted ratios and unscaled fits built on such points; a fit whose errors odspy
+scaled by √(χ²/ν) for misfit rests on its ν residual degrees of freedom, so its row has
+min(points' dof, ν) (`analysis.fit_dof`), with a "weak test" warning when ν ≤ 2; bootstrap
+time-series fits (Hotelling) keep the points' dof. **p** is the two-sided p-value of σ under Student's t
+with that dof, and a row is flagged (`!`, "investigate") when p < 0.0027, the Gaussian 3σ
+level (`Check.tolerance_sigma` = 3 is kept as the Gaussian-equivalent level), or when p is
+NaN: with 7 dof that is |σ| > 4.5, with 15 dof |σ| > 3.6 (the caption lists the dofs of the
+table). A one-sided check (`Check.one_sided = "below"`, e.g. an
+exponent that must be negative where no value is predicted) tests H0: measured ≥ predicted;
+its one-sided p = P(T ≤ σ) must be below 0.00135 and the row is flagged otherwise. Such rows
+are in a separate "Qualitative (one-sided) checks" block of `summary.md`. At full scale the
+table reports σ, dof and p; at smoke and small scale it doubles as a regression check.
+
+Every crossing or threshold row (`ising.tc`, `potts.tc`, `mv.qc`, `qvoter.pc_q3/q4`,
+`deffuant.threshold`, `hk.threshold`, `majority.stripes`) reports the value at the largest
+size(s) as measured, without extrapolation, with every size's (or pair's) value as the drift
+and the caveat that a residual finite-size shift may remain (ruling R17; the smoke tests
+assert both).
+
+**Reproducibility.** Fixed seeds make every run reproducible on the same platform (the small
+run repeated from scratch after the job-key change reproduced every row: same values and σ to the digits shown). Trajectories also
+depend on the C++ standard library's distributions and `std::shuffle`
+(`uniform_int_distribution`, the HK sweep orders, ...): the same seed gives different (equally
+valid) trajectories with another standard library (libstdc++, libc++, MSVC).
 
 ## Timing
 
@@ -244,6 +319,9 @@ def analyse(scale: str, data: Path, figures: Path) -> list[Check]: ...  # valida
 ```
 
 where `data` is `results/<scale>/<name>/` (the merged prefix of run `r` is `data / r`).
+Give each `Run` a time estimate (`hours`, `worst_hours`; `core.job_hours` computes one from
+sweeps, sites, replicas and threads) and each `Check` its `dof` when its error rests on few
+chains (`analysis.chains_dof`).
 Run arguments never contain `--csv`, `--seed`, `--threads`, `--sweep-point` or
 `--first-replica`: the campaign sets them. Every `Check.source` is a key of
 `theory.CITATIONS`. The package registers every such module by `NAME`.

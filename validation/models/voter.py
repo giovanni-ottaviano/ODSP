@@ -22,7 +22,7 @@ from odspy.trajectories import fit_timeseries
 
 from validation.analysis import (exponent_check, plot_exponent, plot_ratio, ratio_check,
                                  replica_ratio, save_figure, weighted_ratio)
-from validation.core import Check, Run
+from validation.core import Check, Run, job_hours
 from validation.theory import mean_absorption_time, torus_eigentime, voter_rates, voter_rho_2d
 
 NAME = "voter"
@@ -76,12 +76,27 @@ def _ensemble(*extra: str) -> tuple[str, ...]:
     return ("--model", "voter", "--task", "ensemble", *extra)
 
 
+# Mean consensus time in sweeps from a random start (half +1), for the time estimates
+# (Run.hours): measured at small scale (lattices, BA) or exact (complete graph: N ln 2).
+def _mean_sweeps(kind: str, N: int) -> float:
+    return {"complete": math.log(2.0) * N,          # exact, N^2 ln 2 single updates
+            "lattice_1d": 0.10 * N * N,             # small run: 0.10 L^2 at L = 512
+            "lattice_2d": 0.25 * N * math.log(N),   # small run: 0.23-0.25 N ln N
+            "lattice_3d": 1.0 * N,                  # small run: 0.99 N at L = 16
+            "ba": 0.4 * N}[kind]                    # small run: 0.26-0.39 N (falls with N)
+
+
 def runs(scale: str) -> list[Run]:
     s = SCALE[scale]
 
-    def run(name: str, args: tuple[str, ...], replicas: int, block, threads: int) -> Run:
+    def run(name: str, args: tuple[str, ...], replicas: int, block, threads: int,
+            sweeps_sites) -> Run:
+        """sweeps_sites: (sweeps, sites) of one replica, or one pair per sweep point."""
+        per_job = block or replicas
+        pairs = sweeps_sites if isinstance(sweeps_sites, list) else [sweeps_sites]
+        hours = tuple(job_hours(sw, n, per_job, threads) for sw, n in pairs)
         return Run(name, args + ("--replicas", str(replicas)), seed=SEEDS[name], threads=threads,
-                   block=block)
+                   block=block, hours=hours if len(hours) > 1 else hours[0])
 
     out = []
     Ns, R, block, th = s["complete"]
@@ -89,25 +104,29 @@ def runs(scale: str) -> list[Run]:
     # censoring has probability ~e^-20 (the tails are exponential with decay time ~ the mean).
     out.append(run("complete", _ensemble("--graph", "complete", "--time-unit", "updates",
                                          "--steps", str(30 * max(Ns) ** 2),
-                                         "--sweep", "n=" + ",".join(map(str, Ns))), R, block, th))
+                                         "--sweep", "n=" + ",".join(map(str, Ns))), R, block, th,
+                   [(_mean_sweeps("complete", N), N) for N in Ns]))
     L, R, block, th = s["exit"]
     out.append(run("exit", _ensemble("--graph", "lattice", "--dims", _dims(L, 2),
                                      "--steps", str(_cap_2d(L * L)),
-                                     "--sweep", "up=" + ",".join(map(str, EXIT_UP))), R, block, th))
+                                     "--sweep", "up=" + ",".join(map(str, EXIT_UP))), R, block, th,
+                   (_mean_sweeps("lattice_2d", L * L), L * L)))
     for d, cap in ((1, lambda L: 2 * L * L), (2, lambda L: _cap_2d(L * L)), (3, lambda L: 20 * L ** 3)):
         name = f"lattice_{d}d"
         Ls, R, block, th = s[name]
         out.append(run(name, _ensemble("--graph", "lattice", "--steps", str(cap(max(Ls))),
                                        "--sweep", "dims=" + ",".join(_dims(L, d) for L in Ls)),
-                       R, block, th))
+                       R, block, th, [(_mean_sweeps(name, L ** d), L ** d) for L in Ls]))
     Ns, R, block, th = s["ba"]
     out.append(run("ba", _ensemble("--graph", "ba", "--m", str(BA_M), "--regenerate-graph", "true",
                                    "--steps", str(10 * max(Ns)),
-                                   "--sweep", "n=" + ",".join(map(str, Ns))), R, block, th))
+                                   "--sweep", "n=" + ",".join(map(str, Ns))), R, block, th,
+                   [(_mean_sweeps("ba", N), N) for N in Ns]))
     (L, steps), R, block, th = s["rho_2d"]
     out.append(run("rho_2d", _ensemble("--graph", "lattice", "--dims", _dims(L, 2), "--steps",
                                        str(steps), "--log-times", "10", "--observables", "rho",
-                                       "--save-trajectories", "true"), R, block, th))
+                                       "--save-trajectories", "true"), R, block, th,
+                   (steps, L * L)))
     return out
 
 

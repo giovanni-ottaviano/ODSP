@@ -129,8 +129,9 @@ from odspy import find_outputs, fit
 from odspy.io import Outputs
 from odspy.plots.style import color, finish, new_fig
 
-from validation.analysis import fit_quality, save_figure
-from validation.core import Check, Run
+from validation.analysis import (fit_dof, fit_quality, one_sided_verdict, save_figure,
+                                 weak_fit_warning)
+from validation.core import Check, Run, job_hours
 from validation.theory import (BKR_PERIOD, deffuant_asymptotic_clusters, deffuant_major_threshold,
                                deffuant_window_points, hk_threshold)
 
@@ -177,6 +178,26 @@ SCALE = {
              "hk": {"sizes": (1250, 2500, 5000, 10000), "replicas": 2000, "count": 2000,
                     "sync": 2000, "fresh": 500, "block": 250, "seq_block": 250}},
 }
+
+# For the time estimates (Run.hours), Task 11's measurements: a Deffuant replica runs ~500
+# sweeps (the cap D_CAP is the worst case); a synchronous HK replica ~500 rounds of N updates;
+# an ordered / random-order HK replica (O(N) per update) ~6 s on average over the threshold grid
+# at N = 10^4 and ~12 s near the threshold (the worst case), scaled as N^2.
+D_SWEEPS = 500.0
+H_SYNC_ROUNDS = 500.0
+H_SEQ_SECONDS = (6.0, 12.0)
+
+
+def _hours(model: str, update: str, N: int, replicas: int) -> tuple[float, float]:
+    """(expected, worst-case) wall hours of a job of `replicas` replicas on one thread."""
+    if model == "deffuant":
+        return (job_hours(D_SWEEPS, N, replicas, 1), job_hours(D_CAP, N, replicas, 1))
+    if update in ("ordered", "sweep"):
+        mean, worst = (replicas * t * (N / 1e4) ** 2 / 3600.0 for t in H_SEQ_SECONDS)
+        return mean, worst
+    hours = job_hours(H_SYNC_ROUNDS, N, replicas, 1)
+    return hours, hours
+
 
 SEEDS = {"deffuant_threshold": 1111, "deffuant_complete": 1112, "deffuant_clusters": 1113,
          "hk_threshold": 1124, "hk_clusters": 1122, "hk_sync": 1123, "hk_fresh": 1121}
@@ -229,19 +250,22 @@ def runs(scale: str) -> list[Run]:
         for kind, grid, R in (("threshold", deffuant_grid(N), d["replicas"]),
                               ("complete", complete_grid(N), d["complete"]),
                               ("clusters", [e for e, _ in deffuant_window_points()], d["count"])):
+            hours, worst = _hours("deffuant", "", N, d["block"] or R)
             out.append(Run(f"deffuant_{kind}_N{N}", _deffuant(N) + (
                 "--replicas", str(R), "--sweep", "epsilon=" + _decimals(grid)),
-                seed=SEEDS[f"deffuant_{kind}"] + N, block=d["block"]))
+                seed=SEEDS[f"deffuant_{kind}"] + N, block=d["block"], hours=hours,
+                worst_hours=worst))
     h = SCALE[scale]["hk"]
     for N in h["sizes"]:
         for kind, update, grid, R in (("threshold", "ordered", hk_grid(N), h["replicas"]),
                                       ("fresh", "sweep", hk_grid(N), h["fresh"]),
                                       ("sync", "synchronous", hk_grid(N), h["sync"]),
                                       ("clusters", "synchronous", hk_count_eps(), h["count"])):
+            block = h["seq_block"] if update in ("ordered", "sweep") else h["block"]
+            hours, worst = _hours("hk", update, N, block or R)
             out.append(Run(f"hk_{kind}_N{N}", _hk(N, update) + (
                 "--replicas", str(R), "--sweep", "epsilon=" + _decimals(grid)),
-                seed=SEEDS[f"hk_{kind}"] + N,
-                block=h["seq_block"] if update in ("ordered", "sweep") else h["block"]))
+                seed=SEEDS[f"hk_{kind}"] + N, block=block, hours=hours, worst_hours=worst))
     return out
 
 
@@ -609,13 +633,9 @@ def _hk_clusters(scale: str, data: Path, figures: Path) -> Check:
         per_N.append((N, pts, x, y, s, r, r1, capped))
     N, pts, x, y, s, r, r1, _ = per_N[-1]
     b, eb = r.params["b"], r.errors["b"]
-    sigma = (b - 0.5) / eb
     warns = [f"slope at every N: " + _fmt_list([q[0] for q in per_N],
                                               [q[5].params["b"] for q in per_N],
                                               [q[5].errors["b"] for q in per_N]),
-             ("one-sided check passed: b < 1/2 at " if sigma < -3 else
-              "ONE-SIDED CHECK FAILED: b is not below 1/2 by 3 errors (") + f"{-sigma:.1f} errors"
-             + ("" if sigma < -3 else ")"),
              f"implied cluster spacing 1/b = {1 / b:.3f} eps (BHT 2009: slightly more than 2, "
              f"~2.2 on a semi-infinite interval; Wang et al. 2017 mean field: 2.29); against "
              f"Wang et al.'s slope 1/2.29 = {WANG_SLOPE:.4f}: {(b - WANG_SLOPE) / eb:+.1f} "
@@ -624,7 +644,7 @@ def _hk_clusters(scale: str, data: Path, figures: Path) -> Check:
              "update order); one-sided, so it detects overcounting only",
              f"counting only ODSP's `clusters` (>= 1% of N): slope {r1.params['b']:.4f} ± "
              f"{r1.errors['b']:.2g} (small central clusters left out)"]
-    warns += fit_quality(r)
+    warns += fit_quality(r) + weak_fit_warning(r, fit_dof(r))
     capped = sum(q[7] for q in per_N)
     if capped:
         warns.append(f"{capped} replicas stopped at the cap of {H_CAP} rounds before converging; "
@@ -644,17 +664,21 @@ def _hk_clusters(scale: str, data: Path, figures: Path) -> Check:
     fig = finish(fig, find_outputs(data / f"hk_clusters_N{N}").provenance,
                  "Hegselmann-Krause (synchronous), complete graph: clusters")
     R = min(p.R for p in pts)
-    return Check(model=NAME, check=name,
-                 quantity="one-sided: slope b of n = a + b/eps, n the mean number of final "
-                          "clusters (all sizes), weighted line fit over 1/(2 eps) = 3..10, "
-                          "largest N, synchronous HK (as BHT); predicted b < 1/2 (fewer than "
-                          "1/(2 eps) clusters, spacing above 2 eps), passed when sigma < -3; "
-                          "detects overcounting only",
-                 measured=b, error=eb, predicted=0.5, predicted_error=0.0, source="hk_clusters",
-                 sizes="N=" + ",".join(str(q[0]) for q in per_N) + f" (fit at N={N}), "
-                       f"{len(HK_COUNT_X)} values of eps",
-                 statistics=f"{R} replicas per point; errors from the replica spread",
-                 warnings=warns, figure=save_figure(fig, figures, name), one_sided="below")
+    check = Check(model=NAME, check=name,
+                  quantity="one-sided: slope b of n = a + b/eps, n the mean number of final "
+                           "clusters (all sizes), weighted line fit over 1/(2 eps) = 3..10, "
+                           "largest N, synchronous HK (as BHT); predicted b < 1/2 (fewer than "
+                           "1/(2 eps) clusters, spacing above 2 eps), passed when the one-sided "
+                           "p of H0 b >= 1/2 is below 0.00135 (Gaussian 3 sigma); detects "
+                           "overcounting only",
+                  measured=b, error=eb, predicted=0.5, predicted_error=0.0, source="hk_clusters",
+                  sizes="N=" + ",".join(str(q[0]) for q in per_N) + f" (fit at N={N}), "
+                        f"{len(HK_COUNT_X)} values of eps",
+                  statistics=f"{R} replicas per point; errors from the replica spread",
+                  warnings=warns, figure=save_figure(fig, figures, name), one_sided="below",
+                  dof=fit_dof(r))   # R16a: the scaled fit's nu
+    check.warnings.insert(1, one_sided_verdict(check, "b < 1/2"))
+    return check
 
 
 def analyse(scale: str, data: Path, figures: Path) -> list[Check]:

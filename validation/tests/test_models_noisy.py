@@ -11,6 +11,7 @@ def test_noisy_smoke(tmp_path, odsp_bin):
     assert "noisy" in MODELS
     (row,) = run_smoke(tmp_path, odsp_bin, "noisy", ["noisy.stationary"])
     assert float(row["predicted"]) == 1.0          # <m^2>_sim / <m^2>_exact
+    assert float(row["dof"]) == 7                   # R16: 8 chains at smoke, chains - 1
 
 
 def test_bin_index_one_lattice_value_per_bin():

@@ -1,8 +1,8 @@
 # SLURM settings for `python -m validation.campaign slurm`.
 # Copy this file to validation/slurm.conf (not tracked by git) and edit it for your cluster.
 # Format: one `key = value` per line; lines starting with '#' are comments. Every key below
-# must be present (except the optional max_array_size); all but `time` may be left empty,
-# which leaves that #SBATCH line out.
+# must be present (except the optional time_long, long_hours and max_array_size); all but
+# `time` may be left empty, which leaves that #SBATCH line out.
 
 # Partition (queue) the array tasks run in: #SBATCH --partition=<value>.
 partition = cpu
@@ -11,8 +11,23 @@ partition = cpu
 account = my_project
 
 # Wall-time limit of ONE array task (one job of the campaign), as SLURM accepts it
-# (minutes, HH:MM:SS or D-HH:MM:SS): #SBATCH --time=<value>. Required.
+# (minutes, HH:MM:SS or D-HH:MM:SS): #SBATCH --time=<value>. Required. With time_long below
+# it covers the default class: every job estimated at most long_hours (the models' estimates,
+# Run.hours, at 2e7 updates/s per thread; `campaign list` prints them), so 04:00:00 leaves a
+# 4x margin for slow or shared nodes.
 time = 04:00:00
+
+# Optional: the limit of the long class, the jobs estimated above long_hours (at full scale
+# the finite-size-scaling points at the largest sizes, up to ~11 h for the majority vote at
+# L = 256, the majority-rule stripe blocks at L = 256, whose worst case is a replica running
+# to the step cap, ~12 h, and the voter's largest sizes, up to ~4 h). They get their own arrays
+# (array_long_t<n>.sbatch). 2-00:00:00 is ~4x the longest estimate; ask for more on shared or
+# virtualised nodes (slowdowns up to 5x were seen on a local VM). Without time_long every job
+# uses `time`, which must then cover the longest job.
+time_long = 2-00:00:00
+
+# Optional (default 1): jobs estimated above this many hours go to the long class.
+long_hours = 1
 
 # Memory per array task: #SBATCH --mem=<value> (e.g. 2G; empty: the partition default).
 mem = 4G

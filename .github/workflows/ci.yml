@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+
+jobs:
+  test:
+    name: ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [test, debug]   # optimised tests; sanitizer (ASan + UBSan) build + tests
+    steps:
+      - uses: actions/checkout@v5
+      - name: Compiler version
+        run: g++ --version
+      - name: make ${{ matrix.target }}
+        run: make -j"$(nproc)" ${{ matrix.target }}
+      - name: Build demos
+        if: matrix.target == 'test'
+        run: make -j"$(nproc)" all
+
+  python:
+    name: odspy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Build the driver (the odspy tests run bin/odsp)
+        run: make -j"$(nproc)" bin/odsp
+      - name: Install odspy
+        run: pip install -e 'python[dev]'
+      - name: pytest
+        run: pytest python/tests -q
+      - name: pytest (validation campaign, smoke scale)
+        run: pytest validation/tests -q

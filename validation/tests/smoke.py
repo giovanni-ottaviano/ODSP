@@ -30,13 +30,19 @@ _FIT_NU = re.compile(r"fit: chi2/dof = [^/;]+/(\d+)")
 
 
 def expected_dof(row: dict[str, str], points_dof: float) -> float:
-    """The dof a row should carry (rulings R16, R16a): the points' dof, or min(points' dof,
-    the fit's nu) when its warnings say the fit's errors were scaled for misfit."""
-    warnings = row["warnings"]
-    nu = _FIT_NU.search(warnings)
-    if "errors scaled by" in warnings and nu:
+    """The dof a row should carry (rulings R16, R16b, R16c): the points' dof, for a two-sided
+    chi2-fit row too (its misfit is tested by fit_p); a one-sided chi2-fit row whose error
+    odspy scaled for misfit keeps that stricter error with min(points' dof, nu) (R16c)."""
+    nu = _FIT_NU.search(row["warnings"])
+    if row.get("one_sided") and nu and "errors scaled by" in row["warnings"]:
         return min(points_dof, float(nu.group(1)))
     return points_dof
+
+
+def is_fit_row(row: dict[str, str]) -> bool:
+    """The row's error comes from an ordinary chi2 fit (its warnings carry the fit's
+    'fit: chi2/dof = ...'), so ruling R16b gives it a goodness-of-fit p (fit_p)."""
+    return bool(_FIT_NU.search(row["warnings"]))
 
 
 def is_crossing_quantity(row: dict[str, str]) -> bool:
@@ -73,6 +79,10 @@ def run_smoke(root: Path, odsp: Path, model: str, checks: list[str]) -> list[dic
             f"{r['check']}: crossing quantity and CROSSING_CHECKS disagree"
         if r["check"] in CROSSING_CHECKS:
             assert_crossing_row(r)
+        # R16b: exactly the chi2-fit rows carry a goodness-of-fit p
+        assert (r["fit_p"] != "") == is_fit_row(r), (r["check"], r["fit_p"])
+        if r["fit_p"]:
+            assert 0.0 <= float(r["fit_p"]) <= 1.0, r
         assert math.isfinite(float(r["measured"])), r
         assert math.isfinite(float(r["error"])) and float(r["error"]) > 0, r
         assert r["figure"], f"{r['check']}: no figure"

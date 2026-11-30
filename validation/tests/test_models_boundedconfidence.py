@@ -3,13 +3,15 @@ and major-cluster counts on the complete graph."""
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 from validation import theory
 from validation.core import _value
 from validation.models import MODELS
 
-from .smoke import run_smoke
+from .smoke import expected_dof, run_smoke
 
 # R21: one row per BKR window (2, 4, 6 major clusters)
 CHECKS = ["deffuant.threshold", "deffuant.clusters_n2", "deffuant.clusters_n4",
@@ -69,6 +71,10 @@ def test_boundedconfidence_smoke(tmp_path, odsp_bin):
     k = by["hk.clusters"]
     assert k["source"] == "hk_clusters"
     assert k["one_sided"] == "below"                            # "slightly fewer than 1/(2 eps)"
+    assert float(k["dof"]) == expected_dof(k, math.inf)         # R16c: min(inf, nu) if scaled
+    assert k["fit_p"] != ""
+    if float(k["fit_p"]) < 0.0027:                              # R16c: shown, does not flag
+        assert "(ruling R16c)" in k["warnings"]
     assert "one-sided p" in k["warnings"] and "by 3 errors" not in k["warnings"]
     assert "2 eps" in k["quantity"]
     assert "detects overcounting only" in k["quantity"]

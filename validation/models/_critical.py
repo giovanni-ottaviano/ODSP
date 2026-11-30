@@ -200,6 +200,25 @@ def sweep_table(prefix: Path) -> Table:
     return table
 
 
+def walk_pairs(curves: Sequence[SizeCurve], pick) -> list:
+    """The crossing rule of every Binder-crossing row (here and validation/models/qvoter.py):
+    the pairs of successive sizes are taken from the smallest, and in each the crossing
+    nearest a target is used; the target starts at the centre of the smallest size's grid
+    (the median of its x) and moves to each pair's chosen crossing, so a spurious crossing of
+    a later pair (noise, or a curve that bends back) is not taken over the one that follows
+    the drift. `pick(k, a, b, target)` returns (Crossing or None, extra) for pair k = (a, b)
+    of the curves sorted by size; the list of these is returned."""
+    curves = sorted(curves, key=lambda c: c.size)
+    rows = []
+    target = float(np.median(curves[0].x))
+    for k, (a, b) in enumerate(zip(curves, curves[1:])):
+        c, extra = pick(k, a, b, target)
+        rows.append((c, extra))
+        if c is not None and c.found:
+            target = c.x
+    return rows
+
+
 def crossing_with_value_error(a: SizeCurve, b: SizeCurve, target: float, n_boot: int = N_BOOT,
                               seed: int = 0):
     """The crossing of curves a and b nearest `target` (odspy.find_crossings, with its
@@ -294,9 +313,8 @@ class Data:
     @property
     def dof(self) -> float:
         """The Student-t degrees of freedom of the rows (ruling R16): chains - 1 of the
-        leave-one-chain-out point errors, kept for the crossings, unscaled fits and collapse
-        built on those points; an exponent fit whose errors were scaled for misfit takes
-        min(chains - 1, its nu) (R16a, analysis.fit_dof)."""
+        leave-one-chain-out point errors, kept for the crossings, fits and collapse built on
+        those points; an exponent fit's misfit is tested separately by its fit p (R16b)."""
         return chains_dof(self.stats.chains)
 
     def statistics(self, what: str) -> str:
@@ -304,8 +322,8 @@ class Data:
         return (f"{s.chains} chains per point, ~{s.n_eff} independent samples per point "
                 f"(burn-in {s.burn_tau:g} tau); errors leave-one-chain-out, Student-t dof = "
                 f"chains - 1 = {self.dof:g} for the points and the quantities built on them "
-                f"(a fit whose errors were scaled for misfit takes min({self.dof:g}, its nu), "
-                f"R16a); {what}")
+                f"(an exponent fit: unscaled fit error, and its goodness of fit tested by fit p "
+                f"with F(nu, {self.dof:g}), R16b); {what}")
 
 
 def burn_in_caveat(table: Table) -> str | None:
@@ -360,19 +378,13 @@ def crossing_checks(d: Data, figures: Path, binder_target=None,
     two largest sizes. Returns the checks and the crossing T."""
     m = d.model
     sym = m.control_label
-    curves = d.binder
-    pairs = [(curves[i], curves[i + 1]) for i in range(len(curves) - 1)]
-    # Each pair's crossing (nearest the previous pair's, starting from the centre of the
-    # grid of the smallest pair) and the value of U there, for the drift.
-    rows = []
-    target = float(np.median(curves[0].x))
-    for k, (a, b) in enumerate(pairs):
-        c, y_err = crossing_with_value_error(a, b, target, N_BOOT, seed=k)
-        rows.append((c, y_err))
-        if c.found:
-            target = c.x
+    curves = sorted(d.binder, key=lambda c: c.size)
+    # Each pair's crossing (walk_pairs: nearest the previous pair's, starting from the centre
+    # of the grid of the smallest size) and the value of U there, for the drift.
+    rows = walk_pairs(curves, lambda k, a, b, target:
+                      crossing_with_value_error(a, b, target, N_BOOT, seed=k))
     best, y_err = rows[-1]
-    a, b = pairs[-1]
+    a, b = curves[-2], curves[-1]
     if not best.found or not math.isfinite(best.err):
         raise RuntimeError(f"{m.name}: the Binder curves of L = {a.size:g} and {b.size:g} do "
                            f"not cross (with an error) inside the scanned {m.control} range")

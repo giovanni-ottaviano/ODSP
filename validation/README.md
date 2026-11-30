@@ -87,7 +87,10 @@ conservative for the long jobs except Potts, whose L = 192 points (4.2 h estimat
 ~5.5 h.
 
 `merge` joins a run's jobs with `odspy.merge` into `results/<scale>/<model>/<run>`, which
-odspy then reads as if it came from one run. A merge is redone only when a job finished after
+odspy then reads as if it came from one run; its provenance is the merged run's (the
+configuration and the `# command:` line give the total `--replicas`, no `--sweep-point` or
+`--first-replica`, the merged `--csv`: the one command that reproduces it), and a
+`# merged by odspy from:` line lists the parts. A merge is redone only when a job finished after
 it (or with `--force`); a failed merge leaves no merged outputs behind.
 
 `analyse` calls each model's analysis only when all its runs are merged and up to date;
@@ -121,8 +124,16 @@ the analysis). Merging and analysing all 44 checks takes ~30 s.
 
 ## On a SLURM cluster
 
-1. Build `bin/odsp` on the cluster, and create the Python environment (`python/.venv`) as in
-   the main README.
+1. **One clean build, never rebuilt until the merge.** Commit every change (and push it),
+   make a clean checkout of that commit on the cluster, build `bin/odsp` there
+   (`make -j10 bin/odsp`) and create the Python environment (`python/.venv`) as in the main
+   README. Check that `bin/odsp --version` shows the commit **without `-dirty`**: every
+   output records the driver's version and commit, and `merge` refuses to join outputs of
+   different ones. Do **not** rebuild `bin/odsp` (or edit the checkout) until
+   `campaign merge` is done: the binary is not part of the job key, so the jobs already done
+   keep their markers, and a rebuild in the middle leaves runs whose parts were written by
+   two builds, which can no longer be merged. `campaign slurm` prints a WARNING (it does not
+   refuse) when `bin/odsp --version` says `-dirty` or cannot be run.
 2. Copy `validation/slurm.conf.example` to `validation/slurm.conf` and edit it (the file is
    not tracked by git). Keys (all but `time_long`, `long_hours` and `max_array_size`
    required; all but `time` may be empty, which leaves that line out):
@@ -171,13 +182,26 @@ the analysis). Merging and analysing all 44 checks takes ~30 s.
    again, which reruns that whole size (a capped replica counts as not frozen in stripes and is
    reported in the row).
 
-3. Write the arrays and submit every script it lists:
+3. Write the arrays, test them on the cluster, then submit every script it lists:
 
    ```
    python/.venv/bin/python -m validation.campaign slurm --scale full
-   sbatch validation/results/full/slurm/array_t1.sbatch
-   sbatch validation/results/full/slurm/array_t4.sbatch     # one array per thread count
+   for f in validation/results/full/slurm/array_*.sbatch; do bash -n "$f" || echo "BAD $f"; done
+   sbatch --array=1-2 validation/results/full/slurm/array_t1_1.sbatch   # a 2-task trial
+   # when both tasks have ended: their two jobs' <prefix>.done markers exist (status, or
+   # head -n 1 on the markers of lines 1-2 of jobs_t1_1.txt); then submit everything:
+   sbatch validation/results/full/slurm/array_t1_1.sbatch     # its first 2 tasks are skipped
+   sbatch validation/results/full/slurm/array_t4.sbatch       # ... one sbatch per script
    ```
+
+   `bash -n` checks each script's syntax with the cluster's bash (the job list is a heredoc
+   inside `$( )`, checked here on bash 5.2 only); the trial array checks the partition,
+   account, setup line and paths end to end (`--array` on the command line overrides the
+   script's `#SBATCH --array`). The scripts carry their job lists and reach ~2 MB at full
+   scale (longer cluster paths make every line longer: each prefix appears 4 times per line);
+   SLURM refuses scripts above `max_script_size` (4 MB by default, `scontrol show config |
+   grep -i max_script_size`; sites may set it lower): if yours is smaller, lower
+   `max_array_size` in the conf so that each script holds fewer jobs.
 
    Jobs are grouped by time class and thread count, and a group with more than
    `max_array_size` jobs is cut into several scripts, `array_t<n>_1.sbatch`,
@@ -185,13 +209,18 @@ the analysis). Merging and analysing all 44 checks takes ~30 s.
    `--cpus-per-task=<n>` and its class's limit, and carries its own job list: task i runs line i,
 
    ```
-   [ "$(head -n 1 <prefix>.done 2>/dev/null)" = <key> ] || { cd <repo> && rm -f <prefix>.done && t0=$SECONDS &&
-     bin/odsp <args> && printf '%s\n%s\nwall_seconds %s\n' <key> '<args>' "$((SECONDS - t0))" > <prefix>.done; }
+   [ "$(head -n 1 <prefix>.done 2>/dev/null)" = <key> ] || { cd <repo> && rm -f <prefix>.done <prefix>_* <prefix>.* &&
+     t0=$SECONDS && bin/odsp <args> && printf '%s\n%s\nwall_seconds %s\n' <key> '<args>' "$((SECONDS - t0))" > <prefix>.done; }
    ```
 
-   (one line), so a job already done with the same arguments is skipped, a stale marker is
-   removed before the job runs (a failed rerun leaves none), the marker is the one the local
-   runner writes, and a task id outside the list exits with an error.
+   (one line), so a job already done with the same arguments is skipped; otherwise what an
+   earlier attempt of the same job left (a stale marker and its outputs: the files whose
+   names start with `<prefix>_` or `<prefix>.`, as the local runner removes them) is removed
+   before the job runs, so a failed rerun leaves no marker and a rerun whose arguments no
+   longer write some output leaves no old file for `merge` to pick up. Prefixes are
+   `p<point>_b<first>` without leading zeros, so these patterns never match another job's
+   files (`p1_b1_*` does not match `p1_b10_...` or `p11_b1_...`). The marker is the one the
+   local runner writes, and a task id outside the list exits with an error.
    Because sbatch keeps a copy of the script, a later `slurm` call (which rewrites the
    scripts in `results/full/slurm/`) cannot change what already submitted arrays run.
    `jobs_[long_]t<n>[_<k>].txt` is a readable copy of each script's list. Task output goes to
@@ -205,6 +234,10 @@ the analysis). Merging and analysing all 44 checks takes ~30 s.
    python/.venv/bin/python -m validation.campaign analyse --scale full
    ```
 
+   A run whose merge fails (odspy's refusal, or any unexpected error, logged with its
+   traceback) is reported in `log.txt` and on the terminal, the other runs are still merged,
+   and the stage exits with 1. Only after `merge` has succeeded may `bin/odsp` be rebuilt.
+
 ## Outputs
 
 Under `results/<scale>/` (not tracked by git):
@@ -213,20 +246,38 @@ Under `results/<scale>/` (not tracked by git):
 - `<model>/<run>_*.csv`, `<model>/<run>_config.txt`: the merged runs;
 - `figures/`: one figure per check;
 - `summary.csv` (full precision: model, check, quantity, measured, error, predicted,
-  predicted_error, source, sigma, dof, p, tolerance_sigma, one_sided, sizes, statistics,
-  warnings, figure) and `summary.md` (the same as tables with a caption: the checks against a
-  predicted value, `!` after p when it is below the threshold, then the qualitative
-  (one-sided) checks with their one-sided p);
+  predicted_error, source, sigma, dof, p, fit_p, tolerance_sigma, one_sided, sizes,
+  statistics, warnings, figure; fit_p blank for rows without a χ² fit) and `summary.md` (the
+  same as tables with a caption: the checks against a predicted value, `!` after p or after
+  fit p when that test fails, then the qualitative (one-sided) checks with their one-sided
+  p);
 - `log.txt`: what every `run`, `slurm`, `merge` and `analyse` did, skipped or failed.
 
 σ = (measured − predicted) / hypot(error, predicted error). **dof** (`Check.dof`) is the number
-of degrees of freedom of the error (rulings R16, R16a): ∞ (Gaussian) for binomial errors and
-errors over many independent replicas; chains − 1 for the leave-one-chain-out errors of a few
-Markov chains (Ising, Potts, majority vote, q-voter, noisy voter), kept for the crossings,
-collapses, weighted ratios and unscaled fits built on such points; a fit whose errors odspy
-scaled by √(χ²/ν) for misfit rests on its ν residual degrees of freedom, so its row has
-min(points' dof, ν) (`analysis.fit_dof`), with a "weak test" warning when ν ≤ 2; bootstrap
-time-series fits (Hotelling) keep the points' dof. **p** is the two-sided p-value of σ under Student's t
+of degrees of freedom of the error (ruling R16): ∞ (Gaussian) for binomial errors and errors
+over many independent replicas; chains − 1 for the leave-one-chain-out errors of a few Markov
+chains (Ising, Potts, majority vote, q-voter, noisy voter), kept for the crossings, collapses,
+weighted ratios and fits built on such points; bootstrap time-series fits (Hotelling) keep the
+points' dof and their errors. **Ruling R16b** (user decision 2026-11-30, fixed before the
+full-scale data; it replaces R16a, under which a fit whose errors odspy had scaled by √(χ²/ν)
+took min(points' dof, ν), so that at full scale, with ν = 2, a misfit row needed |σ| > 19 to
+be flagged): a row whose error comes from an ordinary χ² fit (every finite-size-scaling
+exponent, the voter size fits; for the one-sided `sznajd.lattice_step` and `hk.clusters` see
+R16c below) gets **two tests**.
+(1) The parameter against theory: σ and p use the *unscaled* fit error (`analysis.unscaled_error`
+divides odspy's √(χ²/ν) factor out; the same fit) and the points' dof. (2) The goodness of
+fit: **fit p** (`Check.fit_p`, `analysis.fit_p`) = P(F(ν, d) ≥ χ²/ν), ν the fit's residual
+degrees of freedom and d the points' dof (the χ²_ν survival function for d = ∞); the F form is
+an approximation that allows for point errors estimated from d-dof chains. A two-sided fit
+row is flagged when either test fails (fit p below the same two-sided 0.0027, or NaN).
+**Ruling R16c** (user decision 2026-11-30, also fixed before the full-scale data; it refines
+R16b for one-sided rows only): a one-sided fit row (`sznajd.lattice_step`, `hk.clusters`)
+takes the *stricter* error, since for an inequality a larger error makes passing harder:
+odspy's error as reported, i.e. scaled by √(χ²/ν) when odspy scaled it for misfit, with
+dof = min(points' dof, ν) in that scaled case and the points' dof otherwise
+(`analysis.one_sided_fit_error`). Its fit p is still computed and shown, but does not flag
+the row (the line is only a summary of the inequality, not a model); when it is below
+0.0027 the row's warnings say so (`analysis.one_sided_fit_warnings`). **p** is the two-sided p-value of σ under Student's t
 with that dof, and a row is flagged (`!`, "investigate") when p < 0.0027, the Gaussian 3σ
 level (`Check.tolerance_sigma` = 3 is kept as the Gaussian-equivalent level), or when p is
 NaN: with 7 dof that is |σ| > 4.5, with 15 dof |σ| > 3.6 (the caption lists the dofs of the
@@ -234,13 +285,16 @@ table). A one-sided check (`Check.one_sided = "below"`, e.g. an
 exponent that must be negative where no value is predicted) tests H0: measured ≥ predicted;
 its one-sided p = P(T ≤ σ) must be below 0.00135 and the row is flagged otherwise. Such rows
 are in a separate "Qualitative (one-sided) checks" block of `summary.md`. At full scale the
-table reports σ, dof and p; at smoke and small scale it doubles as a regression check.
+table reports σ, dof, p and fit p; at smoke and small scale it doubles as a regression check.
 
 Every crossing or threshold row (`ising.tc`, `potts.tc`, `mv.qc`, `qvoter.pc_q3/q4`,
 `deffuant.threshold`, `hk.threshold`, `majority.stripes`) reports the value at the largest
 size(s) as measured, without extrapolation, with every size's (or pair's) value as the drift
 and the caveat that a residual finite-size shift may remain (ruling R17; the smoke tests
-assert both).
+assert both). Where the two curves of a pair cross more than once, every Binder-crossing row
+(Ising, Potts, majority vote, q-voter) uses one rule (`_critical.walk_pairs`): the crossing
+nearest the previous pair's, starting from the centre of the smallest size's grid; the row's
+warnings say how often the two largest sizes cross.
 
 **Reproducibility.** Fixed seeds make every run reproducible on the same platform (the small
 run repeated from scratch after the job-key change reproduced every row: same values and σ to the digits shown). Trajectories also
@@ -306,7 +360,9 @@ and the makefile's release flags (read from its text; make is not run), the CPU 
 frequency governor, the date and the 1-minute load average before and after (near 0 before on
 an idle machine; the stage's own job adds up to ~1). Timings are stated, not compared with a
 prediction, and never enter `summary.csv`.
-`python -m validation.campaign timing --quick` checks the stage in seconds.
+`python -m validation.campaign timing --quick` checks the stage in ~15 s (32² rows, the
+rf-voter's on 64², each sized for ≥ ~0.3 s of timed work and differenced against the fastest of 2
+start-up runs, so a loaded machine cannot make a timing ≤ 0; its numbers mean nothing).
 
 ## Adding a model
 
@@ -328,9 +384,10 @@ Run arguments never contain `--csv`, `--seed`, `--threads`, `--sweep-point` or
 
 `validation/analysis.py` holds the helpers the model analyses share: `weighted_ratio` and
 `ratio_check` (simulation / theory over several points, predicted 1), `exponent_check` (a fit
-parameter from an odspy `FitResult`, with the fit's warnings and quality in `Check.warnings`),
-`plot_ratio`, `plot_exponent` and `save_figure` (`figures/<check>.pdf/.png`). Each model has a
-smoke test `validation/tests/test_models_<name>.py` built on `tests/smoke.py`'s `run_smoke`.
+parameter from an odspy `FitResult`, with the fit's warnings and quality in `Check.warnings`,
+the unscaled error and `fit_p` of ruling R16b; any other row built on an ordinary χ² fit uses
+`unscaled_error` and `fit_p` the same way), `plot_ratio`, `plot_exponent` and `save_figure`
+(`figures/<check>.pdf/.png`). Each model has a smoke test `validation/tests/test_models_<name>.py` built on `tests/smoke.py`'s `run_smoke`.
 
 ## Tests
 

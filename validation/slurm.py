@@ -21,15 +21,17 @@ from __future__ import annotations
 import math
 import re
 import shlex
+import subprocess
 import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from .core import Job
-from .runner import job_key
+from .runner import job_file_starts, job_key
 
 REPO = Path(__file__).resolve().parents[1]
+DRIVER = REPO / "bin" / "odsp"   # what every job line runs (`cd <repo> && bin/odsp ...`)
 DEFAULT_CONF = REPO / "validation" / "slurm.conf"
 EXAMPLE_CONF = REPO / "validation" / "slurm.conf.example"
 KEYS = ("partition", "account", "time", "mem", "max_concurrent", "setup")
@@ -113,6 +115,30 @@ def read_conf(path: Path) -> dict[str, str]:
     return conf
 
 
+def driver_warning(odsp: Path | None = None) -> str | None:
+    """A warning when the driver the arrays run (default DRIVER, bin/odsp) was built from a
+    tree with uncommitted changes (`odsp --version` shows '-dirty') or cannot be run; None
+    otherwise. Every output records the driver's version and commit and merge refuses to join
+    outputs of different ones, so the cluster binary must be built once from a clean commit
+    and not rebuilt until `campaign merge` is done (validation/README.md)."""
+    odsp = Path(DRIVER if odsp is None else odsp)
+    try:
+        r = subprocess.run([str(odsp), "--version"], capture_output=True, text=True, timeout=30,
+                           stdin=subprocess.DEVNULL)
+        version = (r.stdout + r.stderr).strip()
+        ok = r.returncode == 0 and bool(version)
+    except (OSError, subprocess.SubprocessError) as e:
+        version, ok = f"{type(e).__name__}: {e}", False
+    if not ok:
+        return (f"{odsp} --version cannot be run ({version or 'no output'}): build the driver "
+                "(make -j10 bin/odsp) from a clean checkout of a commit before submitting")
+    if "-dirty" in version:
+        return (f"{odsp} reports '{version}': built from a tree with uncommitted changes. "
+                "Commit, build from a clean checkout and do not rebuild until `campaign merge` "
+                "is done (merge refuses outputs of different versions or commits)")
+    return None
+
+
 def job_class(job: Job, conf: dict[str, str]) -> str:
     """"long" when the conf has time_long and the job's worst-case estimate exceeds long_hours
     (default 1 h); "default" otherwise, also for a job without an estimate."""
@@ -129,14 +155,19 @@ def class_time(cls: str, conf: dict[str, str]) -> str:
 
 def job_line(job: Job) -> str:
     """The shell line of one job: nothing when it is already done (its marker records its
-    key), otherwise remove a stale marker (as the local runner's _clear does, so a failed
-    rerun leaves none), run the job from the repository and, on success, write the marker as
-    the local runner does (runner.write_marker: key, arguments, wall seconds)."""
+    key), otherwise remove what an earlier attempt left -- the stale marker and the job's
+    outputs, the files runner.job_file_starts names (as the local runner's _clear does, so a
+    failed rerun leaves no marker and a rerun whose arguments drop an output kind leaves no
+    old file to be merged) --, run the job from the repository and, on success, write the
+    marker as the local runner does (runner.write_marker: key, arguments, wall seconds)."""
     args = " ".join(shlex.quote(a) for a in job.args)
     done = shlex.quote(f"{job.prefix}.done")
+    # '<folder>/<start>*': the quoted literal part, then the glob (no match: rm -f ignores it)
+    old = " ".join(shlex.quote(str(job.prefix.parent / start)) + "*"
+                   for start in job_file_starts(job))
     key = job_key(job)
     line = (f'[ "$(head -n 1 {done} 2>/dev/null)" = {key} ] || {{ cd {shlex.quote(str(REPO))} '
-            f"&& rm -f {done} && t0=$SECONDS && bin/odsp {args} && "
+            f"&& rm -f {done} {old} && t0=$SECONDS && bin/odsp {args} && "
             f"printf '%s\\n%s\\nwall_seconds %s\\n' {key} "
             f'{shlex.quote(shlex.join(job.args))} "$((SECONDS - t0))" > {done}; }}')
     if "\n" in line:

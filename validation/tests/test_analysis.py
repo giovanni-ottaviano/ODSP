@@ -95,7 +95,7 @@ def test_exponent_check():
                         sizes="", statistics="")
     assert any("poor fit" in w for w in cb.warnings)
     assert any("NaN" in w for w in cb.warnings)
-    assert any("errors scaled" in w for w in cb.warnings)
+    assert any("misfit scaling" in w and "not applied" in w for w in cb.warnings)   # R16b
 
 
 def test_figures(tmp_path):
@@ -114,29 +114,118 @@ def test_figures(tmp_path):
     assert save_figure(plot_exponent(rc, 1.0, "ln t", "1/rho"), tmp_path / "figs", "m.c") == "m.c"
 
 
-def test_scaled_fit_dof_r16a():
-    """Ruling R16a: an error scaled by sqrt(chi2/nu) rests on the fit's nu residual degrees of
-    freedom, so the row's dof = min(points' dof, nu); an unscaled fit keeps the points' dof,
-    a Hotelling (bootstrap time-series) fit keeps its rule; nu <= 2 after scaling is a weak
-    test and says so."""
-    import dataclasses
-
-    from validation.analysis import fit_dof
+def _fits():
     x = np.array([10.0, 20.0, 40.0, 80.0, 160.0])
     y = 3.0 * x
     noisy = fit(x, y * (1 + 0.1 * np.array([1, -1, 1, -1, 1])), 0.02 * y)       # chi2/nu >> 1
     clean = fit(x, y * (1 + 0.001 * np.array([1, -1, 1, -1, 1])), 0.02 * y)     # chi2/nu < 1
     assert noisy.scaled and not clean.scaled and noisy.dof == 3
+    return x, y, noisy, clean
+
+
+def test_unscaled_error_r16b():
+    """Ruling R16b, test 1: a chi2 fit's parameter error without odspy's sqrt(chi2/nu) misfit
+    inflation. odspy multiplies the absolute-sigma errors by exactly sqrt(chi2/nu) when
+    chi2/nu > 1, so dividing that factor out gives the error of the same fit with absolute
+    errors; checked against scipy's absolute-sigma fit and the analytic line fit."""
+    from scipy.optimize import curve_fit
+
+    from validation.analysis import unscaled_error
+    x, y, noisy, clean = _fits()
+    yn = y * (1 + 0.1 * np.array([1, -1, 1, -1, 1]))
+    _, cov = curve_fit(lambda t, A, b: A * t ** b, x, yn, p0=[3.0, 1.0], sigma=0.02 * y,
+                       absolute_sigma=True)
+    assert unscaled_error(noisy, "b") == pytest.approx(math.sqrt(cov[1, 1]), rel=1e-6)
+    assert unscaled_error(noisy, "b") < noisy.errors["b"]
+    assert noisy.errors["b"] / unscaled_error(noisy, "b") == pytest.approx(
+        math.sqrt(noisy.chi2 / noisy.dof))
+    assert unscaled_error(clean, "b") == clean.errors["b"]          # never scaled
+    # a weighted line: the error is sqrt((X^T W X)^-1)_bb exactly
+    xs = np.array([1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+    ys = 2.0 + 0.5 * xs + 0.3 * np.array([1, -1, 1, -1, 1, -1])
+    es = np.full(6, 0.05)
+    line = fit(xs, ys, es, model="line")
+    assert line.scaled
+    X = np.column_stack([np.ones_like(xs), xs]) / es[:, None]
+    assert unscaled_error(line, "b") == pytest.approx(math.sqrt(np.linalg.inv(X.T @ X)[1, 1]))
+    # a Hotelling (bootstrap time-series) fit keeps its errors: not an ordinary chi2 fit
+    import dataclasses
+    hot = dataclasses.replace(noisy, chi2_expected=3.5)
+    assert unscaled_error(hot, "b") == noisy.errors["b"]
+
+
+def test_fit_p_r16b():
+    """Ruling R16b, test 2: p_fit = P(F(nu, d) >= chi2/nu), nu the fit's residual dof and d the
+    points' dof; the chi2_nu survival function for d = infinity; None for fits without an
+    ordinary chi2 (Hotelling, unweighted)."""
+    import dataclasses
+
+    from scipy import stats
+
+    from validation.analysis import fit_p
+    _, _, noisy, clean = _fits()
+    for r in (noisy, clean):
+        assert fit_p(r, 7.0) == pytest.approx(stats.f.sf(r.chi2 / 3, 3, 7))
+        assert fit_p(r, math.inf) == pytest.approx(stats.chi2.sf(r.chi2, 3))
+        assert fit_p(r, math.inf) == pytest.approx(r.p_value)
+    # a known chi2/nu: 2.5 with nu = 2 and d = 15
+    known = dataclasses.replace(noisy, chi2=5.0, dof=2)
+    assert fit_p(known, 15.0) == pytest.approx(stats.f.sf(2.5, 2, 15))
+    assert fit_p(known, 15.0) == pytest.approx(0.1156, abs=5e-4)
+    assert fit_p(known, math.inf) == pytest.approx(math.exp(-2.5))   # chi2_2 survival
+    assert fit_p(dataclasses.replace(noisy, chi2_expected=3.5), 7.0) is None
+    unweighted = fit(np.array([1.0, 2.0, 3.0, 4.0]), np.array([1.0, 2.1, 2.9, 4.2]),
+                     model="line", unweighted=True)
+    assert fit_p(unweighted, 7.0) is None
+
+
+def test_exponent_check_r16b():
+    """exponent_check of an ordinary chi2 fit (ruling R16b): the unscaled error and the
+    points' dof for sigma and p, the fit's goodness of fit in fit_p, flagged by either; no
+    R16a dof reduction or weak-test warning any more. A Hotelling fit is unchanged."""
+    import dataclasses
+
+    from scipy import stats
+
+    from validation.analysis import unscaled_error
+    x, y, noisy, clean = _fits()
     kw = dict(model="m", check="m.b", quantity="q", source="voter_lattice", sizes="", statistics="")
-    assert exponent_check(noisy, 1.0, **kw).dof == 3                      # min(inf, 3)
-    assert exponent_check(noisy, 1.0, dof=7, **kw).dof == 3               # min(7, 3)
-    assert exponent_check(clean, 1.0, dof=7, **kw).dof == 7               # unscaled: points' dof
-    assert exponent_check(clean, 1.0, **kw).dof == math.inf
-    assert fit_dof(noisy, 2.0) == 2.0
-    hot = dataclasses.replace(noisy, chi2_expected=3.5)                   # a Hotelling fit
-    assert fit_dof(hot, math.inf) == math.inf
-    weak = fit(x[:3], y[:3] * (1 + 0.1 * np.array([1, -1, 1])), 0.02 * y[:3])  # nu = 1
-    c = exponent_check(weak, 1.0, dof=7, **kw)
-    assert weak.scaled and c.dof == 1
-    assert any("weak test" in w for w in c.warnings)
-    assert not any("weak test" in w for w in exponent_check(noisy, 1.0, **kw).warnings)
+    c = exponent_check(noisy, 1.0, dof=7, **kw)
+    assert c.dof == 7 and c.error == unscaled_error(noisy, "b")
+    assert c.fit_p == pytest.approx(stats.f.sf(noisy.chi2 / 3, 3, 7))
+    assert exponent_check(noisy, 1.0, **kw).dof == math.inf
+    assert exponent_check(noisy, 1.0, **kw).fit_p == pytest.approx(noisy.p_value)
+    assert not any("weak test" in w for w in c.warnings)
+    assert any("R16b" in w for w in c.warnings)
+    assert not any(w.startswith("errors scaled by") for w in c.warnings)
+    ok = exponent_check(clean, 1.0, dof=7, **kw)
+    assert ok.dof == 7 and ok.error == clean.errors["b"] and not ok.flagged
+    # a gross misfit whose exponent is on the prediction: flagged by fit_p alone
+    bad = fit(x, y * (1 + 0.3 * np.array([1, -1, 1, -1, 1])), 0.01 * y)
+    cb = exponent_check(bad, bad.params["b"], dof=7, **kw)
+    assert cb.sigma == 0 and cb.p == pytest.approx(1.0)
+    assert cb.fit_p < cb.p_threshold and cb.flagged
+    # Hotelling: errors, dof and fit_p as before (no second test)
+    hot = dataclasses.replace(noisy, chi2_expected=3.5)
+    ch = exponent_check(hot, 1.0, dof=7, **kw)
+    assert ch.error == noisy.errors["b"] and ch.dof == 7 and ch.fit_p is None
+    import validation.analysis as analysis
+    assert not hasattr(analysis, "weak_fit_warning") and not hasattr(analysis, "fit_dof")
+
+
+def test_one_sided_fit_error_r16c():
+    """Ruling R16c (user decision 2026-11-30, refines R16b for one-sided rows): a one-sided fit
+    row takes the stricter error, odspy's as reported (scaled by sqrt(chi2/nu) when odspy
+    scaled it for misfit), with dof min(points' dof, nu) in that scaled case and the points'
+    dof otherwise; its fit p is still computed. Two-sided rows keep R16b."""
+    from validation.analysis import fit_p, fit_quality, one_sided_fit_error, unscaled_error
+    _, _, noisy, clean = _fits()
+    assert one_sided_fit_error(noisy, "b", 7.0) == (noisy.errors["b"], 3.0)      # min(7, nu = 3)
+    assert one_sided_fit_error(noisy, "b", math.inf) == (noisy.errors["b"], 3.0)
+    assert one_sided_fit_error(noisy, "b", 2.0) == (noisy.errors["b"], 2.0)
+    assert one_sided_fit_error(clean, "b", 7.0) == (clean.errors["b"], 7.0)      # not scaled
+    assert noisy.errors["b"] > unscaled_error(noisy, "b")                        # stricter
+    assert fit_p(noisy, 7.0) is not None
+    text = " ".join(fit_quality(noisy, one_sided=True))
+    assert "R16c" in text and "errors scaled by" in text and "not applied" not in text
+    assert "R16b" in " ".join(fit_quality(noisy))                                # two-sided

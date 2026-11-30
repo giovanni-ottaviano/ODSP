@@ -532,7 +532,7 @@ def test_slurm_time_classes(tmp_path, odsp_bin, models):
     log = (tmp_path / "smoke" / "log.txt").read_text()
     assert "array_long_t4.sbatch: 2 job(s) x 4 thread(s), class long, time 2-00:00:00" in log
     assert "array_t1.sbatch: 3 job(s) x 1 thread(s), class default, time 04:00:00" in log
-    warning = log.split("WARNING", 1)[1].splitlines()[0]          # 60 h > 2 days
+    warning = next(l for l in log.splitlines() if "WARNING array_" in l)   # 60 h > 2 days
     assert "array_long_t1.sbatch" in warning and "60" in warning
     assert "estimated CPU-h" in log
 
@@ -592,18 +592,76 @@ def test_full_scale_estimates():
 
 # --- fix round 1 -------------------------------------------------------------------------------
 
-def test_caption_states_r16a_and_derived_levels(tmp_path):
+def test_caption_states_r16b_and_derived_levels(tmp_path):
     rows = [check(1.0, dof=7, name="m.a"), check(0.5, dof=15, name="m.b"), check(0.2, name="m.c")]
     write_summary(rows, tmp_path)
     text = (tmp_path / "summary.md").read_text()
     caption = text.split("| model", 1)[0]
-    # R16a stated accurately: scaled fits take the fit's residual dof
-    assert "√(χ²/ν)" in caption and "min" in caption
+    # R16b replaces R16a: two tests for a chi2-fit row, flagged by either; R16c for one-sided
+    assert "R16b" in caption and "R16a" not in caption and "R16c" in caption
+    assert "weak test" not in caption       # (min(points' dof, ν) now only for R16c rows)
+    assert "min(points' dof, ν), and their fit p is shown but does not flag them" in caption
+    for needle in ("unscaled", "goodness of fit", "F(ν, d)", "approximation", "either",
+                   "fixed before the full-scale data", "user decision"):
+        assert needle in caption, needle
     assert "kept (conservatively)" not in caption
     # the |sigma| of the threshold for each dof present, derived (t7: 4.53, t15: 3.59)
     assert "7 dof: |σ| > 4.53" in caption and "15 dof: |σ| > 3.59" in caption
     assert "a few p near 0.01" not in caption
     assert "below 0.05" in caption and "independent" in caption
+
+
+def test_fit_p_flags_and_summary_column(tmp_path):
+    """Ruling R16b: a chi2-fit row carries fit_p (the goodness of fit) and is flagged when p or
+    fit_p is below the two-sided threshold (0.0027), or either is NaN; rows without a fit
+    (fit_p None) are unchanged. summary.csv has a fit_p column (blank when None) and
+    summary.md a "fit p" column with '!' on the failing test."""
+    good = Check(**{**check(0.5, dof=7, name="m.good").__dict__, "fit_p": 0.4})
+    misfit = Check(**{**check(0.0, dof=7, name="m.misfit").__dict__, "fit_p": 1e-4})
+    nan_fit = Check(**{**check(0.0, dof=7, name="m.nanfit").__dict__, "fit_p": math.nan})
+    off = Check(**{**check(9.0, dof=7, name="m.off").__dict__, "fit_p": 0.5})
+    plain = check(0.5, dof=7, name="m.plain")
+    assert plain.fit_p is None and not plain.flagged
+    assert not good.flagged and misfit.flagged and nan_fit.flagged and off.flagged
+    assert misfit.p == pytest.approx(1.0) and not misfit.p_flagged and misfit.fit_flagged
+    assert off.p_flagged and not off.fit_flagged
+    assert good.fit_p_threshold == pytest.approx(0.0027, abs=1e-4)
+    # a one-sided fit row (ruling R16c): its fit p is computed and shown but never flags it
+    side = Check(**{**check(-8.0, name="m.side", one_sided="below").__dict__, "fit_p": 0.002})
+    assert not side.p_flagged and side.fit_fails and not side.fit_flagged and not side.flagged
+    assert side.fit_p_threshold == pytest.approx(good.fit_p_threshold)
+    nan_side = Check(**{**side.__dict__, "fit_p": math.nan})
+    assert nan_side.fit_fails and not nan_side.flagged
+    bad_side = Check(**{**check(1.0, name="m.badside", one_sided="below").__dict__,
+                        "fit_p": 0.5})
+    assert bad_side.flagged and not bad_side.fit_fails                 # its own test fails
+    # two-sided rows keep R16b: a misfit flags them
+    assert misfit.fit_fails and misfit.fit_flagged and misfit.flagged
+    write_summary([good, misfit, plain, side], tmp_path)
+    rows = {r["check"]: r for r in summary_rows(tmp_path)}
+    assert float(rows["m.good"]["fit_p"]) == pytest.approx(0.4)
+    assert rows["m.plain"]["fit_p"] == ""
+    main, _, qualitative = (tmp_path / "summary.md").read_text().partition(
+        "## Qualitative (one-sided) checks")
+    head = next(l for l in main.splitlines() if l.startswith("| model"))
+    assert "| p | fit p |" in head
+    cells = {l.split("|")[2].strip(): [c.strip() for c in l.split("|")]
+             for l in main.splitlines() if l.startswith("| m |")}
+    col = [c.strip() for c in head.split("|")].index("fit p")
+    pcol = [c.strip() for c in head.split("|")].index("p")
+    assert cells["m.misfit"][col] == "0.0001 !" and not cells["m.misfit"][pcol].endswith("!")
+    assert cells["m.good"][col] == "0.4" and cells["m.plain"][col] == ""
+    qhead = next(l for l in qualitative.splitlines() if l.startswith("| model"))
+    assert "fit p" in qhead
+    qrow = next(l for l in qualitative.splitlines() if l.startswith("| m | m.side |"))
+    assert "| 0.002 |" in qrow and " !" not in qrow                    # shown, not flagged
+    assert "R16c" in qualitative.split("| model", 1)[0]
+    # stored checks keep fit_p (checks.json round trip), and older files without it load
+    import dataclasses
+    assert Check(**dataclasses.asdict(misfit)).fit_p == 1e-4
+    old = dataclasses.asdict(plain)
+    del old["fit_p"]
+    assert Check(**old).fit_p is None
 
 
 def test_nan_two_sided_row_is_flagged():
@@ -672,3 +730,127 @@ def test_crossing_quantity_rule():
         assert_crossing_row(row)
     assert_crossing_row({"check": "x.tc", "warnings": "threshold at every N (drift): N=1 0.2; "
                                                      "a residual finite-size shift may remain"})
+
+
+# --- final fix round ------------------------------------------------------------------------
+
+def _fake_driver(path: Path, body: str) -> Path:
+    path.write_text("#!/bin/bash\n" + body + "\n")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    return path
+
+
+def test_slurm_warns_about_a_dirty_or_broken_driver(tmp_path, odsp_bin, models, monkeypatch):
+    """`campaign slurm` warns (does not refuse) when the arrays' driver, bin/odsp, was built
+    from a dirty tree (`--version` has -dirty) or cannot be run: merge refuses outputs of
+    mixed versions, so the cluster binary must come from a clean commit and never be rebuilt
+    mid-campaign."""
+    import validation.slurm as slurm_mod
+    from validation.slurm import driver_warning
+
+    dirty = _fake_driver(tmp_path / "dirty", 'echo "ODSP 0.1.0, git 8b9af50-dirty"')
+    clean = _fake_driver(tmp_path / "clean", 'echo "ODSP 0.1.0, git 8b9af50"')
+    broken = _fake_driver(tmp_path / "broken", "exit 3")
+    assert driver_warning(clean) is None
+    w = driver_warning(dirty)
+    assert w is not None and "-dirty" in w and "clean" in w and "8b9af50-dirty" in w
+    assert "cannot be run" in driver_warning(broken)
+    assert "cannot be run" in driver_warning(tmp_path / "missing")
+    conf = tmp_path / "slurm.conf"
+    conf.write_text("".join(f"{k} = {v}\n" for k, v in CONF.items()))
+    models(fake_model)
+    for driver, warned in ((dirty, True), (broken, True), (clean, False)):
+        monkeypatch.setattr(slurm_mod, "DRIVER", driver)
+        log = tmp_path / "smoke" / "log.txt"
+        log.unlink(missing_ok=True)
+        assert run_campaign("slurm", tmp_path, odsp_bin, "--conf", str(conf)) == 0
+        text = log.read_text()
+        assert ("WARNING" in text and str(driver) in text) == warned, text
+        assert (tmp_path / "smoke" / "slurm" / "array_t1.sbatch").exists()
+
+
+def test_slurm_job_line_removes_only_its_own_outputs(tmp_path, odsp_bin):
+    """A SLURM job that runs removes what an earlier attempt of the same job left (outputs,
+    marker), as the local runner does, and nothing of another job, also when one prefix is a
+    prefix of another (p1_b1 / p1_b10 / p1_b100, p1_b1 / p11_b1)."""
+    from validation.runner import _clear
+    from validation.slurm import job_line
+    from validation.core import Job
+    folder = tmp_path / "parts" / "r"
+    folder.mkdir(parents=True)
+    names = ("p1_b1", "p1_b10", "p1_b100", "p11_b1", "p1_b11")
+    files = {}
+    for n in names:
+        files[n] = [folder / f"{n}{s}" for s in ("_config.txt", "_replicas.csv", "_sweep.csv",
+                                                 "_point1_replicas.csv", ".done", ".log")]
+        for f in files[n]:
+            f.write_text("old\n")
+    args = ("--model", "voter", "--graph", "complete", "--n", "10", "--task", "ensemble",
+            "--replicas", "2", "--bogus-option", "1")      # fails fast after the clean-up
+    job = Job("m", "r", args + ("--csv", str(folder / "p1_b1")), folder / "p1_b1", 1)
+    line = job_line(job)
+    p = subprocess.run(["bash", "-c", line], capture_output=True)
+    assert p.returncode != 0
+    assert not any(f.exists() for f in files["p1_b1"]), [f for f in files["p1_b1"] if f.exists()]
+    for n in names[1:]:
+        assert all(f.exists() for f in files[n]), n
+    # the local runner's clean-up removes the same set
+    for f in files["p1_b1"]:
+        f.write_text("old\n")
+    _clear(job)
+    assert not any(f.exists() for f in files["p1_b1"])
+    for n in names[1:]:
+        assert all(f.exists() for f in files[n]), n
+
+
+def test_merge_stage_survives_an_unexpected_error(tmp_path, odsp_bin, models, monkeypatch):
+    """An unexpected exception while merging one run is logged (run name, exception and
+    traceback) to log.txt and stdout, the other runs are still merged, and the stage exits
+    non-zero."""
+    import validation.runner as runner
+    models(fake_model)
+    assert run_campaign("run", tmp_path, odsp_bin) == 0
+    real = runner.merge
+
+    def flaky(out, inputs):
+        if Path(out).name == "sweep":
+            raise ZeroDivisionError("boom in the merge")
+        return real(out, inputs)
+
+    monkeypatch.setattr(runner, "merge", flaky)
+    assert run_campaign("merge", tmp_path, odsp_bin, "--force") == 1
+    log = (tmp_path / "smoke" / "log.txt").read_text()
+    assert "FAILED merge fake/sweep" in log and "ZeroDivisionError: boom in the merge" in log
+    assert "Traceback" in log and "flaky" in log
+    assert "1 run(s) merged" in log                         # the ensemble run still merged
+    assert not list((tmp_path / "smoke" / "fake").glob("sweep_*"))   # no stale merge left
+
+
+def test_one_sided_fit_rows_r16c():
+    """Ruling R16c end to end on a one-sided row built from a misfit chi2 fit: the scaled
+    (stricter) error and min(points' dof, nu); its fit p is shown, does not flag it, and the
+    row's warnings say why. A two-sided row from the same fit is flagged by fit p (R16b)."""
+    import numpy as np
+    from odspy import fit
+
+    from validation.analysis import (exponent_check, fit_p, one_sided_fit_error,
+                                     one_sided_fit_warnings)
+    x = 10.0 * 2.0 ** np.arange(8)
+    y = 3.0 * x ** -0.7
+    r = fit(x, y * (1 + 0.1 * np.array([1, -1] * 4)), 0.01 * y)        # gross misfit, nu = 6
+    assert r.scaled and fit_p(r, math.inf) < 0.0027
+    error, dof = one_sided_fit_error(r, "b", math.inf)
+    assert error == r.errors["b"] and dof == 6.0
+    one = Check(model="m", check="m.one", quantity="b < 0", measured=r.params["b"],
+                error=error, predicted=0.0, predicted_error=0.0, source="s",
+                sizes="", statistics="", one_sided="below", dof=dof, fit_p=fit_p(r))
+    assert not one.p_flagged and not one.flagged and one.fit_fails
+    (note,) = one_sided_fit_warnings(one)
+    assert note.startswith("fit p = ") and ("fit p below 0.0027: the line is a summary of the "
+                                            "inequality, not a model; the one-sided test uses "
+                                            "the misfit-scaled error (ruling R16c)") in note
+    ok = Check(**{**one.__dict__, "fit_p": 0.5})
+    assert one_sided_fit_warnings(ok) == []
+    two = exponent_check(r, r.params["b"], model="m", check="m.two", quantity="q", source="s",
+                         sizes="", statistics="")
+    assert two.flagged and two.fit_flagged and two.p == pytest.approx(1.0)

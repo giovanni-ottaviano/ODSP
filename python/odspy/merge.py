@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import math
 import re
+import shlex
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,6 +34,9 @@ _FREE_KEYS = ("csv", "threads", "first-replica", "sweep-point")
 _VERSION_RE = re.compile(r"# (ODSP \S+?, git \S+?), written \S+$")
 _KEY_LINE_RE = re.compile(r"(#   )?([A-Za-z0-9_.-]+) = (.*)$")
 _MERGED_TAG = "# merged by odspy from: "
+_COMMAND_TAG = "# command: "
+# Characters for which the driver quotes an argument of its command line (Driver.hpp).
+_SHELL_SPECIAL = set(" \t'\"\\$*?;&|<>()")
 _FILE_NAME_RE = re.compile(r"(?:point(\d+)_)?(" + "|".join(SUFFIXES) + r")\.csv")
 # Per-replica files: one row (or several) per replica, labelled by replica.
 _PER_REPLICA = ("replicas", "trajectories", "clusters", "domains")
@@ -220,14 +224,62 @@ def _check_blocks(blocks: list[_Input], names: str) -> None:
 
 # ------------------------------------------------------------------ provenance
 
+def _quote(arg: str) -> str:
+    """An argument as the driver writes it on its '# command:' line: in single quotes when it
+    is empty or holds a shell-special character, as it is otherwise."""
+    return arg if arg and not (set(arg) & _SHELL_SPECIAL) else f"'{arg}'"
+
+
+def _merged_command(line: str, out: str, replicas: int | None, first: int) -> str:
+    """The '# command:' line of the merged run, from its first input's: --sweep-point dropped,
+    --replicas the total (kept when None), --first-replica the smallest start (dropped when
+    0) and --csv the merged prefix. Each part ran exactly what it gets in the whole run (same
+    seed), so this is the one command that reproduces the merged outputs. A line that cannot
+    be split, or a run read from --config (whose file holds the part's settings), is kept as
+    it is: the merged configuration lines below it are then the record."""
+    try:
+        words = shlex.split(line[len(_COMMAND_TAG):])
+    except ValueError:
+        return line
+    if not words or words[0] != "odsp" or any(w == "--config" or w.startswith("--config=")
+                                              for w in words):
+        return line
+    values = {"--csv": out, "--sweep-point": None,
+              "--replicas": None if replicas is None else str(replicas),
+              "--first-replica": str(first) if first else None}
+    if replicas is None:
+        del values["--replicas"]              # a stationary run: its replicas are its own
+    args: list[str] = []
+    seen: set[str] = set()
+    it = iter(words[1:])
+    for w in it:
+        key = w.partition("=")[0] if w.startswith("--") else w
+        if key in values:
+            if "=" not in w:
+                next(it, None)                # its value is the next word
+            seen.add(key)
+            if values[key] is not None:
+                args += [key, values[key]]
+        else:
+            args.append(w)
+    for key, value in values.items():         # settings the part took from the defaults
+        if key not in seen and value is not None and key != "--csv":
+            args += [key, value]
+    return _COMMAND_TAG + "odsp " + " ".join(_quote(a) for a in args)
+
+
 def _update_lines(lines: list[str], out: str, replicas: int | None, first: int,
                   merged_from: str) -> list[str]:
     """The first input's preamble (or configuration file) as the merged run's: replica count
     (kept when None), first replica (dropped when 0) and prefix updated, sweep-point dropped,
-    and a line naming the inputs after the version line."""
+    in the configuration lines and in the command line (_merged_command), and a line naming
+    the inputs after the version line."""
     result = []
     for line in lines:
         if line.startswith(_MERGED_TAG):   # an input that was itself a merge: the new line replaces it
+            continue
+        if line.startswith(_COMMAND_TAG):
+            result.append(_merged_command(line, out, replicas, first))
             continue
         m = _KEY_LINE_RE.fullmatch(line)
         if m and (m.group(1) or not line.startswith("#")):
@@ -618,9 +670,10 @@ def merge(out: str | Path, inputs: Sequence[str | Path]) -> Outputs:
     files; the one-row sweep tables of the points are stacked in point order and the
     `point<i>` files kept. Stationary sweep points need one input each; a whole stationary
     run (without --sweep-point) is one input, whose files are copied. Every merged file
-    keeps the first input's preamble, with the configuration updated (replicas = the total,
-    first-replica = the smallest start, dropped when 0, sweep-point dropped, csv = out) and
-    a line '# merged by odspy from: <inputs>'. Files of an earlier merge into `out` that
+    keeps the first input's preamble, with the configuration and the '# command:' line updated
+    (replicas = the total, first-replica = the smallest start, dropped when 0, sweep-point
+    dropped, csv = out: the command of the one run the parts make up) and a line
+    '# merged by odspy from: <inputs>'. Files of an earlier merge into `out` that
     this one does not write are removed. Every refusal is an InputError naming the inputs.
     """
     if isinstance(inputs, (str, Path)):

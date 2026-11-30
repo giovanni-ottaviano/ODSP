@@ -38,7 +38,8 @@ from . import models as models_pkg
 from .core import SCALES, Check, Job, Run, split
 from .report import write_summary
 from .runner import done_marker, is_done, is_merged, is_stale, merge_run_reason, run_jobs
-from .slurm import DEFAULT_CONF, REPO, plan_arrays, read_conf, slurm_hours, write_arrays
+from .slurm import (DEFAULT_CONF, REPO, driver_warning, plan_arrays, read_conf, slurm_hours,
+                    write_arrays)
 from .timing import run_timing
 
 DEFAULT_ROOT = REPO / "validation" / "results"
@@ -129,15 +130,19 @@ class Campaign:
         for p in self.plans:
             for r in p.runs:
                 jobs = p.jobs[r.name]
-                if not self.force and is_merged(self.scale_root, p.model, r):
-                    current += 1
-                    continue
-                todo = [j for j in jobs if not is_done(j)]
-                if todo:
-                    self.fail("merge", f"not merged {p.model}/{r.name}: {len(todo)} of {len(jobs)} "
-                                       f"job(s) not done")
-                    continue
-                reason = merge_run_reason(self.scale_root, p.model, r)
+                try:        # one run's failure, expected or not, must not stop the others
+                    if not self.force and is_merged(self.scale_root, p.model, r):
+                        current += 1
+                        continue
+                    todo = [j for j in jobs if not is_done(j)]
+                    if todo:
+                        self.fail("merge", f"not merged {p.model}/{r.name}: {len(todo)} of "
+                                           f"{len(jobs)} job(s) not done")
+                        continue
+                    reason = merge_run_reason(self.scale_root, p.model, r)
+                except Exception as e:      # merge_run_reason catches the merge's own errors
+                    tb = "".join(traceback.format_exception(e)).rstrip()
+                    reason = f"unexpected {type(e).__name__}: {e}\n{tb}"
                 if reason is None:
                     merged += 1
                 else:
@@ -173,6 +178,10 @@ class Campaign:
                     dof = "inf" if c.dof == float("inf") else f"{c.dof:g}"
                     what = (f"one-sided p = {c.p:.2g} not below {c.p_threshold:.2g}"
                             if c.one_sided else f"p = {c.p:.2g} below {c.p_threshold:.2g}")
+                    if not c.p_flagged:
+                        what = f"p = {c.p:.2g} passes"
+                    if c.fit_flagged:      # ruling R16b: the fit's goodness of fit fails
+                        what += f"; fit p = {c.fit_p:.2g} below {c.fit_p_threshold:.2g}"
                     self.log("analyse", f"  {c.check}: sigma = {c.sigma:+.2f}, dof {dof}, {what}")
         checks = self.stored_checks()
         write_summary(checks, self.scale_root)
@@ -195,6 +204,9 @@ class Campaign:
         except (OSError, ValueError) as e:
             self.fail("slurm", f"FAILED: {e}")
             return
+        warning = driver_warning()      # warns, does not refuse (the arrays may be for later)
+        if warning:
+            self.log("slurm", f"WARNING: {warning}")
         jobs = self.all_jobs()
         if self.force:
             for j in jobs:          # a forced job is not done until its array task says so

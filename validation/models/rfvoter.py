@@ -1,7 +1,9 @@
 """The rejection-free voter model (--model rf-voter): an exact sampler of the node-update voter
 chain, so its consensus times must have the voter model's distribution. Both run on the same
-1D ring (where the rejection-free jump regime dominates) with the same seed, in single
-updates, so the jump regime's geometric waiting times are tested at full resolution."""
+1D ring (where the rejection-free jump regime dominates) in single updates, so the jump
+regime's geometric waiting times are tested at full resolution. Each run has its own fixed
+seed: with one seed the rf-voter's direct regime draws exactly as the voter does, which would
+correlate the two means (a conservative but needless correlation)."""
 
 from __future__ import annotations
 
@@ -25,7 +27,7 @@ SCALE = {
     "small": (128, 4000, 500, 1),
     "full": (256, 100000, 10000, 4),
 }
-SEED = 611
+SEEDS = {"voter": 611, "rfvoter": 612}
 
 
 def runs(scale: str) -> list[Run]:
@@ -35,7 +37,7 @@ def runs(scale: str) -> list[Run]:
     args = ("--graph", "lattice", "--dims", str(L), "--task", "ensemble", "--replicas", str(R),
             "--time-unit", "updates", "--steps", str(2 * L ** 3))
     hours = job_hours(0.1 * L * L, L, block or R, threads)       # Run.hours: 0.1 L^2 sweeps
-    return [Run(name, ("--model", model) + args, seed=SEED, threads=threads, block=block,
+    return [Run(name, ("--model", model) + args, seed=SEEDS[name], threads=threads, block=block,
                 hours=hours)
             for name, model in (("voter", "voter"), ("rfvoter", "rf-voter"))]
 
@@ -75,6 +77,7 @@ def analyse(scale: str, data: Path, figures: Path) -> list[Check]:
               loc="upper left")
     finish(fig, tab_rf.provenance, f"rf-voter vs voter, 1D ring L={L}")
     return [ratio_check(ratio, model=NAME, check=name, source="rejection_free",
-                        quantity="mean consensus time rf-voter / voter (same ring, same seed)",
+                        quantity="mean consensus time rf-voter / voter (same ring, independent "
+                                 "seeds)",
                         sizes=f"L={L} (1D)", statistics=f"{t_rf.size} + {t_v.size} replicas",
                         warnings=warns, figure=save_figure(fig, figures, name))]

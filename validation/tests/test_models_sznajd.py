@@ -25,7 +25,7 @@ def test_sznajd_smoke(tmp_path, odsp_bin):
     assert float(s["predicted"]) == 0.0 and s["source"] == "sznajd_lattice"
     assert s["one_sided"] == "below"           # passes when the one-sided p < 0.00135
     assert float(s["tolerance_sigma"]) == 3.0                    # binomial errors (R16), the
-    assert float(s["dof"]) == expected_dof(s, float("inf"))      # fit's nu when scaled (R16a)
+    assert float(s["dof"]) == expected_dof(s, float("inf"))      # R16c: min(inf, nu) if scaled
     assert "one-sided p" in s["warnings"] and "by 3 errors" not in s["warnings"]
     assert "one-sided" in s["quantity"]
     assert "(fit L >= 12)" in s["sizes"]                    # R12: all sizes but the smallest

@@ -13,6 +13,7 @@ import hashlib
 import shlex
 import subprocess
 import time
+import traceback
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -81,14 +82,24 @@ def wall_seconds(job: Job) -> float | None:
     return None
 
 
+def job_file_starts(job: Job) -> tuple[str, str]:
+    """How the names of one job's files start, in its prefix's folder: '<name>_' (its outputs,
+    <name>_config.txt, <name>_<kind>.csv, <name>_point<i>_<kind>.csv) and '<name>.' (marker,
+    log). Prefixes are p<point>_b<first> with numbers without leading zeros (core.split), so
+    these match only this job's files: 'p1_b1_' does not start 'p1_b10_...' nor 'p11_b1_...',
+    and 'p1_b1.' does not start 'p1_b10.done'. The SLURM job line removes the same files
+    (slurm.job_line)."""
+    name = job.prefix.name
+    return name + "_", name + "."
+
+
 def _clear(job: Job) -> None:
     """Remove what an earlier attempt of this job left (marker, outputs, log), so a rerun
-    starts clean: prefixes are p<point>_b<first>, so '<name>_' or '<name>.' matches only this
-    job's files."""
+    starts clean: the files whose names start as job_file_starts says."""
     folder = job.prefix.parent
     if folder.is_dir():
         for f in folder.iterdir():
-            if f.name.startswith((job.prefix.name + "_", job.prefix.name + ".")):
+            if f.name.startswith(job_file_starts(job)):
                 f.unlink()
 
 
@@ -170,13 +181,15 @@ def _remove_merged(out: Path) -> None:
 
 def merge_run(scale_root: Path, model: str, run: Run) -> bool:
     """Merge the jobs of `run` into merged_prefix(scale_root, model, run.name). False (and no
-    merged outputs left) when a job is not done or odspy refuses the merge; merge_run_reason
-    says why."""
+    merged outputs left) when a job is not done, odspy refuses the merge or the merge raises
+    any other exception; merge_run_reason says why."""
     return merge_run_reason(scale_root, model, run) is None
 
 
 def merge_run_reason(scale_root: Path, model: str, run: Run) -> str | None:
-    """As merge_run, returning None on success and the reason of a failure otherwise."""
+    """As merge_run, returning None on success and the reason of a failure otherwise: odspy's
+    refusal, or for any unexpected exception its type, message and traceback (the merge stage
+    logs it, goes on with the other runs and exits non-zero)."""
     jobs = split(model, run, scale_root)
     out = merged_prefix(scale_root, model, run.name)
     missing = [j for j in jobs if not is_done(j)]
@@ -185,7 +198,11 @@ def merge_run_reason(scale_root: Path, model: str, run: Run) -> str | None:
         return f"{len(missing)} of {len(jobs)} job(s) not done (first: {missing[0].prefix})"
     try:
         merge(out, [j.prefix for j in jobs])
-    except (InputError, OSError) as e:
+    except (InputError, OSError) as e:      # a refusal (odspy names the inputs) or a file error
         _remove_merged(out)
         return str(e)
+    except Exception as e:                  # anything else is a bug: report it with where
+        _remove_merged(out)
+        tb = "".join(traceback.format_exception(e)).rstrip()
+        return f"unexpected {type(e).__name__}: {e}\n{tb}"
     return None

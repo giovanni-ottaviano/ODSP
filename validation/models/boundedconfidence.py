@@ -129,8 +129,8 @@ from odspy import find_outputs, fit
 from odspy.io import Outputs
 from odspy.plots.style import color, finish, new_fig
 
-from validation.analysis import (fit_dof, fit_quality, one_sided_verdict, save_figure,
-                                 weak_fit_warning)
+from validation.analysis import (fit_p, fit_quality, one_sided_fit_error, one_sided_fit_warnings,
+                                 one_sided_verdict, save_figure)
 from validation.core import Check, Run, job_hours
 from validation.theory import (BKR_PERIOD, deffuant_asymptotic_clusters, deffuant_major_threshold,
                                deffuant_window_points, hk_threshold)
@@ -632,7 +632,9 @@ def _hk_clusters(scale: str, data: Path, figures: Path) -> Check:
         capped = int(sum(np.sum(~p.absorbed) for p in pts))
         per_N.append((N, pts, x, y, s, r, r1, capped))
     N, pts, x, y, s, r, r1, _ = per_N[-1]
-    b, eb = r.params["b"], r.errors["b"]
+    # R16c: the stricter, misfit-scaled error; replica errors: points' dof infinity
+    b = r.params["b"]
+    eb, dof = one_sided_fit_error(r, "b", math.inf)
     warns = [f"slope at every N: " + _fmt_list([q[0] for q in per_N],
                                               [q[5].params["b"] for q in per_N],
                                               [q[5].errors["b"] for q in per_N]),
@@ -644,7 +646,7 @@ def _hk_clusters(scale: str, data: Path, figures: Path) -> Check:
              "update order); one-sided, so it detects overcounting only",
              f"counting only ODSP's `clusters` (>= 1% of N): slope {r1.params['b']:.4f} ± "
              f"{r1.errors['b']:.2g} (small central clusters left out)"]
-    warns += fit_quality(r) + weak_fit_warning(r, fit_dof(r))
+    warns += fit_quality(r, one_sided=True)
     capped = sum(q[7] for q in per_N)
     if capped:
         warns.append(f"{capped} replicas stopped at the cap of {H_CAP} rounds before converging; "
@@ -676,8 +678,9 @@ def _hk_clusters(scale: str, data: Path, figures: Path) -> Check:
                         f"{len(HK_COUNT_X)} values of eps",
                   statistics=f"{R} replicas per point; errors from the replica spread",
                   warnings=warns, figure=save_figure(fig, figures, name), one_sided="below",
-                  dof=fit_dof(r))   # R16a: the scaled fit's nu
+                  dof=dof, fit_p=fit_p(r))   # fit p shown, never a flag (R16c)
     check.warnings.insert(1, one_sided_verdict(check, "b < 1/2"))
+    check.warnings += one_sided_fit_warnings(check)
     return check
 
 

@@ -90,12 +90,17 @@ class Check:
     # exponent that must be negative when no value is predicted; the summary lists these rows
     # in a separate qualitative block (ruling R16).
     one_sided: str | None = None
-    # Degrees of freedom of the error (rulings R16, R16a): p comes from Student's t with dof
+    # Degrees of freedom of the error (rulings R16, R16b): p comes from Student's t with dof
     # degrees of freedom. infinity (Gaussian) for binomial and replica errors over many
     # replicas; chains - 1 for leave-one-chain-out errors of few chains, and for the
-    # crossings and unscaled fits built on such points; a fit whose errors were scaled by
-    # sqrt(chi2/nu) for misfit has min(points' dof, nu) (analysis.fit_dof).
+    # crossings and fits built on such points (a chi2 fit keeps the points' dof: R16b).
     dof: float = math.inf
+    # Ruling R16b (user decision 2026-11-30, replaces R16a): for a row whose error comes from
+    # an ordinary chi2 fit, the fit's goodness-of-fit p, P(F(nu, d) >= chi2/nu)
+    # (analysis.fit_p); a two-sided row is flagged when p or fit_p fails. Ruling R16c (user
+    # decision 2026-11-30): a one-sided row shows its fit_p but is flagged by its own test
+    # only. None: not a fit row.
+    fit_p: float | None = None
 
     def __post_init__(self) -> None:
         if self.one_sided not in (None, "below"):
@@ -123,16 +128,44 @@ class Check:
         return tail if self.one_sided == "below" else 2.0 * tail
 
     @property
-    def flagged(self) -> bool:
-        """To investigate: a two-sided check whose p is below p_threshold or not finite (NaN
-        sigma), or a one-sided check whose p is not below it (not significantly below its
-        prediction, NaN included)."""
+    def fit_p_threshold(self) -> float:
+        """The fit_p below which the fit fails its goodness-of-fit test (R16b): the two-sided
+        2 Phi(-tolerance_sigma) (0.0027) for every row, one-sided ones included."""
+        return 2.0 * float(stats.norm.sf(self.tolerance_sigma))
+
+    @property
+    def p_flagged(self) -> bool:
+        """The test of the value against the prediction fails: a two-sided check whose p is
+        below p_threshold or not finite (NaN sigma), or a one-sided check whose p is not below
+        it (not significantly below its prediction, NaN included)."""
         p = self.p
         significant = p < self.p_threshold
         if self.one_sided == "below":
             return not significant
         # a NaN sigma or p (e.g. a NaN measurement) is something to investigate, not a pass
         return significant or not math.isfinite(p)
+
+    @property
+    def fit_fails(self) -> bool:
+        """The fit fails its goodness-of-fit test: fit_p below fit_p_threshold or NaN; False
+        for rows without a fit (fit_p None)."""
+        if self.fit_p is None:
+            return False
+        return not (math.isfinite(self.fit_p) and self.fit_p >= self.fit_p_threshold)
+
+    @property
+    def fit_flagged(self) -> bool:
+        """The failing fit flags the row (R16b): two-sided rows only. A one-sided row's fit is
+        only a summary of its inequality, so its fit p is shown but never flags it; it takes
+        the stricter misfit-scaled error instead (ruling R16c)."""
+        return self.fit_fails and self.one_sided is None
+
+    @property
+    def flagged(self) -> bool:
+        """To investigate: the value fails its test (p_flagged) or, for a two-sided chi2-fit
+        row, the fit fails its goodness of fit (fit_flagged; ruling R16b: flagged by either;
+        R16c: never for a one-sided row)."""
+        return self.p_flagged or self.fit_flagged
 
     @property
     def sigma(self) -> float:

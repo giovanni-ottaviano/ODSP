@@ -36,9 +36,12 @@ def test_ising_smoke(tmp_path, odsp_bin):
     for name in CHECKS:
         expected = 3 if name in ("ising.energy", "ising.magnetization") else 7
         if name in ("ising.inv_nu", "ising.gamma_nu", "ising.beta_nu"):
-            expected = expected_dof(by[name], expected)      # R16a: a scaled fit's nu
+            expected = expected_dof(by[name], expected)      # R16b: the points' dof
+            assert by[name]["fit_p"] != "", name             # R16b: the fit's own test
+        else:
+            assert by[name]["fit_p"] == "", name
         assert float(by[name]["dof"]) == expected, (name, by[name]["dof"])
-    assert "dof" in by["ising.tc"]["statistics"] and "R16a" in by["ising.tc"]["statistics"]
+    assert "dof" in by["ising.tc"]["statistics"] and "R16b" in by["ising.tc"]["statistics"]
     binder = next(r for r in rows if r["check"] == "ising.binder")
     assert float(binder["predicted_error"]) == pytest.approx(ISING_BINDER[1])
     # The campaign rule (fixed before the full run): exponent fits and the collapse over all
@@ -203,3 +206,33 @@ def test_all_sizes_collapse_text_withholds_poor_errors():
                     "by odspy)")
     text = all_sizes_collapse_text(result(False, {"xc": 0.0015, "nu": 0.028}), 8)
     assert "x_c = 2.26801 ± 0.0015, nu = 0.9805 ± 0.028" in text and "withheld" not in text
+
+
+def test_exponent_row_misfit_is_flagged_by_fit_p(tmp_path):
+    """Ruling R16b on the path every finite-size-scaling exponent row takes (_critical's
+    _exponent): points that follow the predicted power on average but scatter far beyond
+    their errors give an exponent consistent with the prediction under the unscaled error,
+    with the points' dof (chains - 1), and the row is flagged by its goodness of fit."""
+    from types import SimpleNamespace
+
+    from odspy import fit
+    from scipy import stats
+
+    from validation.analysis import unscaled_error
+    from validation.models import ising
+    from validation.models._critical import Data, _exponent
+
+    m = ising.MODEL
+    s = m.scales["small"]                               # L = 8, 16, 32, 64; 8 chains
+    d = Data(m, "small", s, [], [SimpleNamespace(provenance=None)], [], [], [], [])
+    L = np.array(s.sizes, float)
+    y = 2.0 * L ** 1.75 * (1 + 0.05 * np.array([1, -1, 1, -1]))   # 5% zigzag, 0.5% errors
+    r = fit(L, y, 0.005 * y, "power")
+    c = _exponent(d, tmp_path, r, 1.75, "ising.gamma_nu", "gamma/nu", "chi'",
+                  m.exp_source, "test")
+    rr = fit(L, y, 0.005 * y, "power", xrange=(16, math.inf))
+    assert rr.scaled and rr.dof == 1
+    assert c.dof == 7 and c.error == pytest.approx(unscaled_error(rr, "b"))
+    assert c.fit_p == pytest.approx(stats.f.sf(rr.chi2 / rr.dof, rr.dof, 7))
+    assert c.fit_p < c.fit_p_threshold and c.flagged and c.fit_flagged
+    assert not any("weak test" in w for w in c.warnings)

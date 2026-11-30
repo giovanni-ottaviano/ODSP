@@ -41,8 +41,9 @@ from odspy import find_outputs, fit
 from odspy.io import Table
 from odspy.plots.style import color, finish, new_fig
 
-from validation.analysis import (fit_dof, fit_quality, one_sided_verdict, plot_ratio,
-                                 ratio_check, save_figure, weighted_ratio, weak_fit_warning)
+from validation.analysis import (fit_p, fit_quality, one_sided_fit_error, one_sided_fit_warnings,
+                                 one_sided_verdict, plot_ratio, ratio_check, save_figure,
+                                 weighted_ratio)
 from validation.core import Check, Run, job_hours
 from validation.theory import sznajd_complete_exit, sznajd_mean_field_exit
 
@@ -217,12 +218,14 @@ def _lattice(scale: str, data: Path, figures: Path) -> list[Check]:
     L_arr, w_arr, e_arr = (np.asarray(v, float) for v in (Ls, ws, es))
     r = fit(L_arr, w_arr, e_arr, model="power", xrange=(Ls[1], Ls[-1]))       # R12
     r_all = fit(L_arr, w_arr, e_arr, model="power")
-    b, eb = r.params["b"], r.errors["b"]
+    # R16c: the stricter, misfit-scaled error; binomial points: points' dof infinity
+    b = r.params["b"]
+    eb, dof = one_sided_fit_error(r, "b", math.inf)
     widths = ", ".join(f"L={L} {w:.4f} ± {e:.2g}" for L, w, e in zip(Ls, ws, es))
     step_warns = list(warns) + [
         f"widths w(L): {widths}",
         f"finite-size diagnostic: fit over all sizes (L >= {Ls[0]}): b = {r_all.params['b']:.3f} "
-        f"± {r_all.errors['b']:.2g}"] + fit_quality(r) + weak_fit_warning(r, fit_dof(r))
+        f"± {r_all.errors['b']:.2g}"] + fit_quality(r, one_sided=True)
 
     fig, axes = new_fig(1, 2)
     a0, a1 = axes[0, 0], axes[0, 1]
@@ -255,8 +258,9 @@ def _lattice(scale: str, data: Path, figures: Path) -> list[Check]:
                                          f"{len(GRID_U)} points per L; parametric bootstrap of "
                                          "the binomial E",
                  warnings=step_warns, figure=save_figure(fig, figures, name),
-                 one_sided="below", dof=fit_dof(r))
+                 one_sided="below", dof=dof, fit_p=fit_p(r))   # fit p shown (R16c)
     step.warnings.insert(len(warns) + 2, one_sided_verdict(step, "b < 0"))
+    step.warnings += one_sided_fit_warnings(step)
 
     halves = []
     for L, f, E, R, t in curves:

@@ -376,3 +376,58 @@ def test_merge_block_without_fixation_file(odsp_bin, tmp_path):
     merge(out, parts)
     _same_body(full, out, "fixation")
     _same_body(full, out, "replicas")
+
+
+# ------------------------------------------------------------------ merged command line
+
+def _command_args(path):
+    """The '# command:' line of a file, split into its arguments (after 'odsp')."""
+    import shlex
+    line = next(ln for ln in Path(path).read_text().splitlines() if ln.startswith("# command: "))
+    words = shlex.split(line[len("# command: "):])
+    assert words[0] == "odsp"
+    return words[1:]
+
+
+def _without_csv(args):
+    i = args.index("--csv")
+    return args[:i] + args[i + 2:], args[i + 1]
+
+
+def test_merged_command_is_the_merged_run(odsp_bin, tmp_path):
+    """The merged output files' '# command:' line describes the merged run, not its first part: no
+    --sweep-point, the total --replicas, no --first-replica (or the smallest start), --csv the
+    merged prefix; i.e. the single run's command apart from --csv. The '# merged by odspy
+    from:' line still lists the parts; odspy reads the command; merging again works."""
+    full, parts = _blocks(odsp_bin, tmp_path, VOTER, [4, 6])
+    out = tmp_path / "merged"
+    merged = merge(out, parts)
+    want, _ = _without_csv(_command_args(f"{full}_replicas.csv"))
+    for f in Path(tmp_path).glob("merged_*.csv"):
+        got, csv = _without_csv(_command_args(f))
+        assert got == want and csv == str(out), f
+    assert merged.provenance.command.startswith("odsp ") and "--first-replica" not in \
+        merged.provenance.command
+    # a later block alone keeps its start
+    one = merge(tmp_path / "one", [parts[1]])
+    args = _command_args(f"{tmp_path / 'one'}_replicas.csv")
+    assert args[args.index("--first-replica") + 1] == "4" and args[args.index("--replicas") + 1] == "6"
+    # sweep points (and blocks of points): no --sweep-point, total replicas
+    base = SWEEP3 + " --replicas 12"
+    fullp = _run(odsp_bin, tmp_path / "fullp", base)
+    jobs = [_run(odsp_bin, tmp_path / "j0", base + " --sweep-point 0"),
+            _run(odsp_bin, tmp_path / "j1a", SWEEP3 + " --replicas 5 --sweep-point 1"),
+            _run(odsp_bin, tmp_path / "j1b", SWEEP3 + " --replicas 7 --first-replica 5 --sweep-point 1"),
+            _run(odsp_bin, tmp_path / "j2", base + " --sweep-point 2")]
+    outp = tmp_path / "mp"
+    merge(outp, jobs)
+    want, _ = _without_csv(_command_args(f"{fullp}_sweep.csv"))
+    for f in Path(tmp_path).glob("mp_*.csv"):
+        got, csv = _without_csv(_command_args(f))
+        assert sorted(got) == sorted(want) and csv == str(outp), (f, got, want)
+        assert "--sweep-point" not in got
+    # a merged run merged again (e.g. into another prefix) keeps a true command
+    again = merge(tmp_path / "again", [out])
+    got, csv = _without_csv(_command_args(f"{tmp_path / 'again'}_replicas.csv"))
+    assert got == _without_csv(_command_args(f"{full}_replicas.csv"))[0]
+    assert csv == str(tmp_path / "again") and again.provenance.config["replicas"] == "10"

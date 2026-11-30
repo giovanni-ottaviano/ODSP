@@ -6,7 +6,9 @@ qvoter.exact_finite_n: the stationary <|m|> against p for q = 3 at one moderate 
 sim / exact (the exact chain's stationary law), weighted over p, predicted 1. The errors are
 the driver's leave-one-chain-out jackknife over independent chains.
 qvoter.pc_q3, qvoter.pc_q4: p_c from the crossing of the Binder cumulants of the two largest
-N (odspy.find_crossings on stationary sweeps over p, >= 4 N), against the mean-field
+N (odspy.find_crossings on stationary sweeps over p, >= 4 N; where a pair crosses more than
+once, the crossing nearest the previous pair's, the rule of every crossing row,
+_critical.walk_pairs), against the mean-field
 p_c = (q-1)/(q-1+2^(q-1)) (theory.qvoter_pc). On the complete graph the crossing of N and 2N
 approaches p_c from below as ~ -0.6/N (from the exact chain), while its statistical error
 shrinks only as ~ N^-1/4 at fixed statistics per point, so the largest pair is chosen where
@@ -25,6 +27,7 @@ from pathlib import Path
 import numpy as np
 
 from odspy import SizeCurve, families, find_crossings, find_outputs
+from odspy.crossings import Crossing
 from odspy.helpers import stationary_caveats
 from odspy.io import Table
 from odspy.plots.style import color, finish, new_fig
@@ -32,6 +35,7 @@ from odspy.plots.style import color, finish, new_fig
 from validation.analysis import (R17_CAVEAT, Ratio, chains_dof, ratio_check, save_figure,
                                  weighted_ratio)
 from validation.core import Check, Run, job_hours
+from validation.models._critical import walk_pairs
 from validation.theory import (qvoter_independence_rates, qvoter_mean_field_m, qvoter_pc,
                                stationary_distribution)
 
@@ -185,6 +189,28 @@ def _finite_n(scale: str, data: Path, figures: Path) -> Check:
                        figure=save_figure(fig, figures, name))
 
 
+def largest_crossing(curves: list[SizeCurve], crossings: list[Crossing]
+                     ) -> tuple[Crossing | None, list[str]]:
+    """The crossing of the two largest N's Binder curves by the rule of every crossing row
+    (_critical.walk_pairs: each pair's usable crossing -- found, with a finite error -- nearest
+    the previous pair's, from the centre of the smallest N's grid), and a warning when those
+    two curves cross more than once. (None, ...) when they have no usable crossing."""
+    def pick(k, a, b, target):
+        usable = [c for c in crossings if (c.size_a, c.size_b) == (a.size, b.size)
+                  and c.found and math.isfinite(c.err)]
+        return (min(usable, key=lambda c: abs(c.x - target)) if usable else None), None
+
+    best = walk_pairs(curves, pick)[-1][0]
+    largest = sorted(c.size for c in curves)[-2:]
+    pair = [c for c in crossings if [c.size_a, c.size_b] == largest and c.found]
+    warns = []
+    if len(pair) > 1:
+        warns.append(f"N = {largest[0]:g}/{largest[1]:g} curves cross {len(pair)} times (at p = "
+                     + ", ".join(f"{c.x:.5g}" for c in pair) + "); the crossing nearest the "
+                     "previous pair's is used (the rule of every crossing row)")
+    return best, warns
+
+
 def _pc(scale: str, data: Path, figures: Path, q: int) -> Check:
     Ns, grids = SCALE[scale]["pc"][:2]
     grid = grids[q]
@@ -196,18 +222,13 @@ def _pc(scale: str, data: Path, figures: Path, q: int) -> Check:
     crossings = find_crossings(curves, n_boot=N_BOOT, seed=0)
     warns: list[str] = []
     largest = sorted(c.size for c in curves)[-2:]
-    pair = [c for c in crossings if [c.size_a, c.size_b] == largest]
-    usable = [c for c in pair if c.found and math.isfinite(c.err)]
     name = f"qvoter.pc_q{q}"
-    if not usable:
+    best, several = largest_crossing(curves, crossings)
+    if best is None:
         raise RuntimeError(f"{prefix}: the Binder curves of N = {largest[0]:g} and "
                            f"{largest[1]:g} do not cross inside p = {min(grid):g}..{max(grid):g} "
                            "(with an error)")
-    best = min(usable, key=lambda c: abs(c.x - pc))
-    if len(pair) > 1:
-        warns.append(f"N = {largest[0]:g}/{largest[1]:g} curves cross {len(pair)} times (at p = "
-                     + ", ".join(f"{c.x:.5g}" for c in pair) + "); the crossing nearest the "
-                     "mean-field p_c is used")
+    warns += several
     warns += best.warnings
     for c in crossings:
         if [c.size_a, c.size_b] != largest:

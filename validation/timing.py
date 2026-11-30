@@ -20,9 +20,11 @@ The driver prints no wall time, so each job is timed with time.perf_counter arou
 subprocess, and its CPU time (user + system) is read from resource.getrusage(RUSAGE_CHILDREN).
 Start-up (building a 1000^2 lattice and its initial state) takes ~0.3 s, about 10% of a
 timing, so it is removed by difference: seconds = wall(--steps n + 1) - wall(--steps 1) for
-the n timed sweeps. The repeats are the OUTER loop (every row once, then every row again,
-...), so a slow period of the machine hits one repeat of many rows rather than every repeat
-of one row, and the range over repeats (seconds_min, seconds_max) shows drift; the 1-minute
+the n timed sweeps (the quick plan, a check of the stage under pytest, subtracts the fastest
+of 2 start-up runs and sizes every row for >= ~0.3 s, so a start-up stall on a loaded machine
+cannot make the difference <= 0; the full plan times one start-up run). The repeats are the
+OUTER loop (every row once, then every row again, ...), so a slow period of the machine hits
+one repeat of many rows rather than every repeat of one row, and the range over repeats (seconds_min, seconds_max) shows drift; the 1-minute
 load average and the system's steal time (/proc/stat, virtual machines) are sampled per row.
 n is chosen so a timing lasts ~2-3 s at both sizes on the machine the stage was written on
 (Intel Core Ultra 7 265H, virtualised), except the voter (3000 sweeps, ~0.2 s) and rf-voter
@@ -103,7 +105,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import NamedTuple
@@ -192,6 +194,12 @@ class Plan:
     speedup_seeds: tuple[int, ...]
     cap: int                                # speed-up runs stop here at the latest
     edges: tuple[float, ...]                # rho bins of the speed-up
+    # Start-up runs (1 sweep) per timing; the fastest is subtracted, so one stalled start-up
+    # cannot make wall(n + 1) - wall(1) <= 0.
+    startup_runs: int = 1
+    # Rows run on another lattice side than their key's L (same row key; the quick plan's
+    # rf-voter, which at 32^2 reaches consensus, where its sweeps cost nothing, in ~20 ms).
+    side_override: Mapping[Key, int] = field(default_factory=dict)
 
 
 _FULL_SWEEPS = {   # (model, variant): (timed sweeps at 64^2, at 1000^2)
@@ -215,13 +223,24 @@ FULL = Plan(
     edges=(0.0, 0.005, 0.01, 0.015, 0.02, 0.03, 0.05, 0.07, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 1.0),
 )
 
+# Quick rows are sized for >= ~0.3 s of timed work each (0.45-0.85 s measured on a 12-core VM),
+# so a start-up stall under load cannot swallow the difference wall(n + 1) - wall(1): the
+# full plan's 64^2 counts on 32^2 (lattice rows at least 4x shorter), more for the voter
+# (absorbed within ~1000 sweeps at 32^2, ~10 us per absorbed sweep) and the ordered HK
+# (O(N^2) per sweep: 16x cheaper at N = 32^2), and the rf-voter on 64^2 (at 32^2 it reaches
+# consensus, whose sweeps cost nothing, in ~20 ms; at 64^2 its 10^4 sweeps take ~0.85 s).
+_QUICK_SWEEPS = {("voter", "default"): 50000, ("hk", "ordered"): 2400}
+
 QUICK = Plan(        # tiny sizes, for the test: seconds; the numbers mean nothing
     sides=(32,),
-    sweeps={(s.model, s.variant, 32): 60 if s.variant == "ordered" else 2000 for s in specs()},
+    sweeps={(s.model, s.variant, 32): _QUICK_SWEEPS.get((s.model, s.variant),
+                                                        _FULL_SWEEPS[(s.model, s.variant)][0])
+            for s in specs()},
     n_override={}, repeats=1, more_repeats={("voter", "default", 32): 2},
     # 64^2 is the smallest lattice whose runs span several 8 KB writes (~0.3 s and ~2 s)
     speedup_side=64, speedup_seeds=(1,), cap=100_000,
     edges=(0.0, 0.05, 0.1, 0.2, 0.3, 1.0),
+    startup_runs=2, side_override={("rf-voter", "default", 32): 64},
 )
 
 
@@ -293,10 +312,11 @@ def measure_throughput(odsp: Path, plan: Plan, log: Callable[[str], None] = prin
     for side in plan.sides:
         for spec in specs():
             key = (spec.model, spec.variant, side)
-            n = plan.n_override.get(key, side * side)
-            if spec.graph == "lattice" and n != side * side:
+            run_side = plan.side_override.get(key, side)
+            n = plan.n_override.get(key, run_side * run_side)
+            if spec.graph == "lattice" and n != run_side * run_side:
                 raise ValueError(f"{spec.model}: N override on a lattice")
-            base = ("--model", spec.model, *spec.options(n), *_graph_args(spec, side, n),
+            base = ("--model", spec.model, *spec.options(n), *_graph_args(spec, run_side, n),
                     "--task", "run", "--stop", "false", "--observables", "m",
                     "--threads", "1", "--seed", "1")
             jobs.append((spec, side, n, plan.sweeps[key], plan.more_repeats.get(key, plan.repeats),
@@ -308,7 +328,9 @@ def measure_throughput(odsp: Path, plan: Plan, log: Callable[[str], None] = prin
             if r >= reps:
                 continue
             s0 = _steal()
-            t1, c1, _ = _timed(odsp, (*base, "--steps", "1", "--every", "1"))
+            # the fastest of the start-up runs (plan.startup_runs): a stall in one is dropped
+            t1, c1, _ = min(_timed(odsp, (*base, "--steps", "1", "--every", "1"))
+                            for _ in range(plan.startup_runs))
             tn, cn, out = _timed(odsp, (*base, "--steps", str(n_sweeps + 1),
                                         "--every", str(n_sweeps + 1)))
             acc["steal"] += _steal() - s0

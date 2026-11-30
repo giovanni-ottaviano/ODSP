@@ -627,7 +627,7 @@ What it checks (44 rows):
 - **Voter**: exact consensus time and exit probability on the complete graph;
   consensus-time scaling on 1D, 2D and 3D tori (with the exact torus meeting
   time) and Barabási–Albert networks; the active-link density ρ(t) in 2D.
-  The rejection-free voter against the plain one (same statistics).
+  The rejection-free voter against the plain one (same statistics, independent seeds).
 - **Noisy, nonlinear and q-voter** on the complete graph against their exact
   birth–death chains; the q-voter p_c from Binder crossings against mean field.
 - **2D Ising, 3-state Potts and the majority-vote model**: finite-size scaling
@@ -644,13 +644,31 @@ What it checks (44 rows):
 Each row gives the measured value with its error, the prediction with its
 source (`validation/theory.py`, `CITATIONS`), σ, the degrees of freedom of the
 error and the Student-t p-value; rows with p < 0.0027 (the Gaussian 3σ level)
-are flagged. Inequalities with no predicted value are listed apart.
+are flagged. A row built on a χ² fit is tested twice (ruling R16b): its
+parameter with the unscaled fit error, and its goodness of fit (fit p, from
+F(ν, d)); either failing flags it. Inequalities with no predicted value are
+listed apart; a fit behind one of them takes the stricter misfit-scaled error
+and its fit p is shown without flagging the row (ruling R16c).
 
 ```
 make -j10 bin/odsp
 python/.venv/bin/python -m validation.campaign run --scale small --threads 10   # ~45 min at 10 threads
+```
+
+On the cluster (`validation/README.md`, "On a SLURM cluster", has every step):
+
+1. commit, make a clean checkout of that commit on the cluster and build there; check that
+   `bin/odsp --version` shows no `-dirty`, and never rebuild until `campaign merge` is done
+   (merge refuses outputs of mixed versions or commits, so a rebuild leaves partly finished
+   split runs unmergeable; `campaign slurm` warns about a dirty or broken driver);
+2. write the arrays and test them: `bash -n` every `array_*.sbatch`, submit one with
+   `--array=1-2` and check its two jobs' `.done` markers, then submit every script (they
+   reach ~2 MB: check the site's SLURM `max_script_size`);
+3. merge and analyse.
+
+```
 cp validation/slurm.conf.example validation/slurm.conf                         # edit for the cluster
-python/.venv/bin/python -m validation.campaign slurm --scale full               # then sbatch each array
+python/.venv/bin/python -m validation.campaign slurm --scale full               # then test, sbatch each array
 python/.venv/bin/python -m validation.campaign merge --scale full
 python/.venv/bin/python -m validation.campaign analyse --scale full
 ```

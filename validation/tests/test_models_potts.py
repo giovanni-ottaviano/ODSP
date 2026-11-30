@@ -16,7 +16,7 @@ def test_potts_smoke(tmp_path, odsp_bin):
     assert "potts" in MODELS
     rows = run_smoke(tmp_path, odsp_bin, "potts", CHECKS)
     predicted = {r["check"]: float(r["predicted"]) for r in rows}
-    assert all(float(r["dof"]) == expected_dof(r, 7) for r in rows)  # R16: 8 chains, R16a
+    assert all(float(r["dof"]) == expected_dof(r, 7) for r in rows)  # R16: 8 chains, R16b
     assert predicted["potts.tc"] == pytest.approx(POTTS3_TC, abs=1e-12)
     assert predicted["potts.inv_nu"] == pytest.approx(1.0 / POTTS3_EXPONENTS["nu"])   # 6/5
     assert predicted["potts.gamma_nu"] == pytest.approx(26.0 / 15.0)

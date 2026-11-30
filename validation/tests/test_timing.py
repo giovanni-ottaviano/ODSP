@@ -68,8 +68,16 @@ def test_timing_quick(tmp_path, odsp_bin):
     _, speed = _read(tmp_path / "timing_speedup.csv")
     assert {r["regime"] for r in speed} <= {"direct", "jump"}
     for model in ("voter", "rf-voter"):
-        _, ws = _read(tmp_path / "timing_runs" / f"{model}_L64_seed1_windows.csv")
-        assert len(ws) >= 5 and all(float(w["seconds"]) >= 0 for w in ws)
+        pre, ws = _read(tmp_path / "timing_runs" / f"{model}_L64_seed1_windows.csv")
+        # how many writes the poller sees depends on the load, so the count is not asserted;
+        # the windows that are there tile the run: contiguous, forward, within the run
+        end = int(next(l for l in pre if "consensus (or cap) after" in l)
+                  .split("after ")[1].split()[0])
+        for a, b in zip(ws, ws[1:]):
+            assert a["sweep_to"] == b["sweep_from"], (a, b)
+        for w in ws:
+            assert 0 <= int(w["sweep_from"]) < int(w["sweep_to"]) <= end, w
+            assert float(w["seconds"]) >= 0 and 0 <= float(w["rho"]) <= 1, w
         assert {w["regime"] for w in ws} <= ({"voter"} if model == "voter" else
                                              {"direct", "mixed", "jump", "unknown"})
     for ext in ("pdf", "png"):
@@ -193,3 +201,28 @@ def test_campaign_timing_stage(tmp_path, monkeypatch):
     assert calls == [(tmp_path.resolve(), Path("/x/odsp"), True)]
     with pytest.raises(SystemExit):              # the other stages still need --scale
         campaign.main(["list"])
+
+
+def test_quick_throughput_survives_a_startup_stall(monkeypatch):
+    """The quick plan takes the fastest of >= 2 start-up runs, so one stalled start-up (here
+    longer than the timed run itself) cannot make wall(n + 1) - wall(1) <= 0; the full plan
+    keeps its single start-up run (what it measures is unchanged)."""
+    import validation.timing as timing
+
+    assert timing.QUICK.startup_runs >= 2 and timing.FULL.startup_runs == 1
+    calls = {"start": 0}
+
+    def fake(odsp, args, timeout=0.0):
+        if args[args.index("--steps") + 1] == "1":
+            calls["start"] += 1
+            return (0.9 if calls["start"] % 2 else 0.05), 0.05, ""     # every other one stalls
+        return 0.4, 0.4, "Stopped after 2 sweeps.\n"
+
+    monkeypatch.setattr(timing, "_timed", fake)
+    rows = timing.measure_throughput(Path("odsp"), timing.QUICK, log=lambda m: None)
+    assert rows and all(r["seconds"] == pytest.approx(0.35) for r in rows)
+    assert calls["start"] == timing.QUICK.startup_runs * sum(r["repeats"] for r in rows)
+    # sized for >= ~0.3 s of timed work per row (the reason for the larger quick counts):
+    # never fewer sweeps than the full plan's 64^2 rows, on a lattice 4x smaller
+    for (model, variant, side), n in timing.QUICK.sweeps.items():
+        assert n >= timing.FULL.sweeps[(model, variant, 64)], (model, variant)

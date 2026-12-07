@@ -33,6 +33,7 @@ small scale exercises the same pipeline as the full one.
 | `merge`   | join the jobs of every run whose jobs are all done into one output prefix |
 | `analyse` | analyse every model whose runs are all merged; write `summary.csv` and `summary.md` |
 | `timing`  | single-thread throughput of every model and the rf-voter speed-up, on this machine only (see [Timing](#timing)) |
+| `table`   | the paper's LaTeX tables from `summary.csv` and the timing CSVs (see [Paper tables](#paper-tables)) |
 
 Options (every stage):
 
@@ -254,7 +255,8 @@ Under `results/<scale>/` (not tracked by git):
   same as tables with a caption: the checks against a predicted value, `!` after p or after
   fit p when that test fails, then the qualitative (one-sided) checks with their one-sided
   p);
-- `log.txt`: what every `run`, `slurm`, `merge` and `analyse` did, skipped or failed.
+- `paper/`: the paper's LaTeX tables (`campaign table`, see [Paper tables](#paper-tables));
+- `log.txt`: what every `run`, `slurm`, `merge`, `analyse` and `table` did, skipped or failed.
 
 σ = (measured − predicted) / hypot(error, predicted error). **dof** (`Check.dof`) is the number
 of degrees of freedom of the error (ruling R16): ∞ (Gaussian) for binomial errors and errors
@@ -366,6 +368,44 @@ prediction, and never enter `summary.csv`.
 `python -m validation.campaign timing --quick` checks the stage in ~15 s (32² rows, the
 rf-voter's on 64², each sized for ≥ ~0.3 s of timed work and differenced against the fastest of 2
 start-up runs, so a loaded machine cannot make a timing ≤ 0; its numbers mean nothing).
+
+## Paper tables
+
+```
+python/.venv/bin/python -m validation.campaign table --scale full
+```
+
+Reads `results/<scale>/summary.csv`, `results/timing.csv` and `results/timing_speedup.csv` (it
+computes nothing: each row's σ, p and flag come from `Check`, rebuilt from the summary row) and
+writes `results/<scale>/paper/` (`validation/paper.py`); rerun it whenever the results change,
+never edit its output. It refuses (FAILED in `log.txt`) a missing, empty or malformed summary.
+
+- `validation_table.tex`, Table 1 (a `longtable`): every check, grouped by model in the
+  paper's order, the one-sided checks in a final block (their one-sided p written p₁). Observable
+  is a curated label per check (`paper.LABELS`; the sizes come from the row, so the labels fit
+  every scale, and every smoke test asserts each of its checks has one); Measured and Predicted
+  in concise notation (`0.26957(4)`: the error to 2 significant digits when its leading digit
+  is 1 or 2, else 1; exact predictions as fractions such as `7/4`); Ref. `\cite{<source key>}`;
+  σ with a dagger on flagged rows; dof; p; fit p. Footnotes, lettered in order of first use:
+  the definition of M_N; the ρ(t)-exponent row's prediction (the same fit to the exact ρ(t));
+  crossing, threshold and largest-size rows (no extrapolation); the majority-vote exponents'
+  shift with the cited q_c ± its uncertainty; the Deffuant major cluster and how the rate
+  equation's predictions and error are built; the flagged Deffuant rows (numbers only, from each
+  row's drift over N; a cause only where the warnings document one); the HK threshold's
+  prediction (midpoint of Fortunato's bracket, half-width/√3). Set in `\footnotesize` with
+  `\tabcolsep` 2.5 pt; the Observable column takes what the other columns leave of
+  `\linewidth` (estimated from glyph widths; about 335 pt on a 345 pt line at full scale).
+- `timing_table.tex`, Table 2: throughput per model in Table 1's order at both sizes (the
+  `quote` column; a row timed at another N, HK ordered at 10⁴, is marked), with the machine, the
+  compiler that built ODSP, the flags and the commit from the CSV's preamble in the caption.
+- `speedup_table.tex`, Table 3: the rf-voter's speed-up per regime and ρ bin.
+- `citations.tex`: a `\bibitem{<key>}` with a short curated reference
+  (`paper.BIBLIOGRAPHY`, built from the references of `theory.CITATIONS`) for every source
+  Table 1 cites: a starting point to merge into the paper's bibliography.
+- `README.txt`: the same in one paragraph, with the width estimate.
+
+The tables need `\usepackage{booktabs,longtable,amsmath}` only. Tables 2 and 3 are skipped
+(with a note in `log.txt`) when the timing stage has not run.
 
 ## Adding a model
 

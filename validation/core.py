@@ -23,6 +23,14 @@ SCALES = ("smoke", "small", "full")      # smoke: seconds, for pytest; small: ~1
 # Options split sets on every job; a model passing them would clash with the split.
 _RESERVED = ("--csv", "--seed", "--threads", "--sweep-point", "--first-replica")
 
+# Ruling R17 (user decision): every crossing or threshold row reports the value at the largest
+# size(s) as measured, with every size's (or pair's) value as the drift and the caveat that a
+# residual finite-size shift may remain (no extrapolation). The smoke tests assert it on each
+# (validation/tests/smoke.py); the paper's Table 1 footnotes these rows (validation/paper.py).
+CROSSING_CHECKS = ("ising.tc", "potts.tc", "mv.qc", "qvoter.pc_q3", "qvoter.pc_q4",
+                   "deffuant.threshold", "hk.threshold", "majority.stripes", "ising.binder",
+                   "mv.binder")
+
 # Single-site updates per second per thread assumed by the models' time estimates (Run.hours):
 # the figure Tasks 8-10 estimated the full scale with. Task 12's timing stage measured 0.6-4.5e7
 # depending on the model and on whether the lattice fits in cache (validation/README.md, Timing).

@@ -677,7 +677,8 @@ The full scale is about 3850 CPU-h by the models' estimates;
 `campaign list --scale full` prints them per run. Results go to
 `validation/results/<scale>/` (not tracked by git): `summary.md` and
 `summary.csv`, one figure per check in `figures/`, and `log.txt`.
-`campaign timing` measures single-thread throughput on an idle machine.
+`campaign timing` measures single-thread throughput on an idle machine;
+`campaign table --scale full` writes the paper's LaTeX tables to `validation/results/full/paper/`.
 `pytest validation/tests -q` runs the whole pipeline at smoke scale in about
 two minutes (about 1 min 45 s measured on a 12-core VM, in two pieces of 85 s and 19 s).
 

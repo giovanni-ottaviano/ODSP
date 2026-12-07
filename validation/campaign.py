@@ -3,6 +3,7 @@
     python -m validation.campaign {list,run,slurm,status,merge,analyse} --scale S
         [--models a,b] [--threads N] [--force] [--root DIR] [--odsp PATH] [--conf FILE]
     python -m validation.campaign timing [--quick] [--root DIR] [--odsp PATH]
+    python -m validation.campaign table --scale S [--root DIR]
 
 list     the runs of each model and the jobs they split into
 run      run the jobs not done yet on this machine (at most --threads threads at once),
@@ -14,9 +15,11 @@ analyse  analyse every model whose runs are all merged, and write summary.csv/su
 timing   single-thread throughput of every model and the rf-voter speed-up against rho, on
          this machine only (otherwise idle; never through slurm): <root>/timing.csv,
          timing_speedup.csv and timing.pdf/.png (validation/timing.py); never in summary.csv
+table    the paper's LaTeX tables from summary.csv and the timing CSVs, into
+         <root>/<scale>/paper/ (validation/paper.py); reads results only
 
-Results go to <root>/<scale>/ (default validation/results/<scale>/); run, slurm, merge and
-analyse append what they did, skipped or failed to <root>/<scale>/log.txt.
+Results go to <root>/<scale>/ (default validation/results/<scale>/); run, slurm, merge,
+analyse and table append what they did, skipped or failed to <root>/<scale>/log.txt.
 """
 
 from __future__ import annotations
@@ -36,6 +39,7 @@ from types import ModuleType
 
 from . import models as models_pkg
 from .core import SCALES, Check, Job, Run, split
+from .paper import write_tables
 from .report import write_summary
 from .runner import done_marker, is_done, is_merged, is_stale, merge_run_reason, run_jobs
 from .slurm import (DEFAULT_CONF, REPO, driver_warning, plan_arrays, read_conf, slurm_hours,
@@ -188,6 +192,16 @@ class Campaign:
         self.log("analyse", f"summary: {len(checks)} check(s) -> {self.scale_root / 'summary.csv'}, "
                             "summary.md")
 
+    def table(self) -> None:
+        """The paper's LaTeX tables of this scale (validation/paper.py)."""
+        try:
+            notes = write_tables(self.scale_root, self.root)
+        except (OSError, ValueError, KeyError) as e:     # missing, empty or malformed summary
+            self.fail("table", f"FAILED: {type(e).__name__}: {e}")
+            return
+        for note in notes:
+            self.log("table", note)
+
     def stored_checks(self) -> list[Check]:
         """The stored checks of every registered model (not only the selected ones, so
         analysing one model keeps the others' rows), in registry order."""
@@ -295,7 +309,7 @@ def _parser() -> argparse.ArgumentParser:
                                 description="Run the ODSP validation campaign.",
                                 epilog="See validation/README.md.")
     p.add_argument("stage", choices=("list", "run", "slurm", "status", "merge", "analyse",
-                                     "timing"))
+                                     "timing", "table"))
     p.add_argument("--scale", choices=SCALES,
                    help="smoke: seconds (tests); small: about an hour on one machine; full: "
                         "cluster (required by every stage but timing)")
@@ -341,6 +355,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         selected = dict(registry)
     c = Campaign(args, selected)
     stage = args.stage
+    if stage == "table":        # reads results only: no planning, no driver
+        c.table()
+        return 0 if c.ok else 1
     reading = stage in ("list", "status")
     c.plan("run" if stage == "run" else stage, quiet=reading)
     if stage == "list":

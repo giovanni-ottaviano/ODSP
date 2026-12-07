@@ -7,15 +7,11 @@ import math
 import re
 from pathlib import Path
 
-from validation import campaign
-from validation.core import SCALES
-
-# Ruling R17 (user decision): every crossing or threshold row reports the value at the largest
-# size(s) as measured, with every size's (or pair's) value as the drift and the caveat that a
-# residual finite-size shift may remain (no extrapolation). run_smoke asserts it on each.
-CROSSING_CHECKS = ("ising.tc", "potts.tc", "mv.qc", "qvoter.pc_q3", "qvoter.pc_q4",
-                   "deffuant.threshold", "hk.threshold", "majority.stripes", "ising.binder",
-                   "mv.binder")
+from validation import campaign, paper
+# CROSSING_CHECKS (ruling R17: crossing / threshold rows, value at the largest size(s), drift
+# and residual-shift caveat in the warnings) lives in validation.core; run_smoke asserts it on
+# each and the tests import it from here.
+from validation.core import CROSSING_CHECKS, SCALES  # noqa: F401  (re-exported)
 
 # How the rows state their drift: every pair's crossing (_critical, qvoter) or every size's
 # value (bounded confidence, majority stripes).
@@ -83,6 +79,9 @@ def run_smoke(root: Path, odsp: Path, model: str, checks: list[str]) -> list[dic
         assert (r["fit_p"] != "") == is_fit_row(r), (r["check"], r["fit_p"])
         if r["fit_p"]:
             assert 0.0 <= float(r["fit_p"]) <= 1.0, r
+        # the paper's Table 1 has a curated label for every check, and its sizes follow the row
+        assert r["check"] in paper.LABELS, f"{r['check']}: no label in validation/paper.py"
+        paper.observable(r, strict=True)
         assert math.isfinite(float(r["measured"])), r
         assert math.isfinite(float(r["error"])) and float(r["error"]) > 0, r
         assert r["figure"], f"{r['check']}: no figure"

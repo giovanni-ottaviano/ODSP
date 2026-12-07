@@ -6,6 +6,7 @@ from __future__ import annotations
 import math
 
 import numpy as np
+from pytest import approx
 
 from validation import theory
 from validation.core import _value
@@ -41,6 +42,9 @@ def test_boundedconfidence_smoke(tmp_path, odsp_bin):
     assert "monotone within errors" in d["warnings"] or "not monotone" in d["warnings"]
     assert "Delta mesh only" in d["warnings"]
     assert "0 of 400" in d["warnings"]                          # replay without the cap
+    # A9: where the P(one major) curves of successive N cross, information only
+    assert "diagnostic, not compared, added after the full-scale data" in d["warnings"]
+    assert "curves of successive N cross" in d["warnings"]
 
     for n, eps in zip((2, 4, 6), sorted((e for e, _ in theory.deffuant_window_points()),
                                          reverse=True)):
@@ -128,3 +132,38 @@ def test_half_crossing():
     P2 = np.array([0.0, 0.6, 0.4, 1.0])
     assert abs(mod.half_crossing(eps, P2) - (0.1 + 0.1 * 0.5 / 0.6)) < 1e-12
     assert np.isnan(mod.half_crossing(eps, np.array([0.6, 0.7, 0.8, 0.9])))
+
+
+def test_curve_crossing_a9():
+    """A9: where two curves P1(eps), P2(eps), each linear between its own grid points, cross:
+    the upward crossing of P2 - P1 nearest the target; NaN when they do not cross."""
+    mod = MODELS["boundedconfidence"]
+    e1 = np.array([0.20, 0.25, 0.30, 0.35])
+    P1 = np.array([0.20, 0.40, 0.60, 0.80])            # P1 = 4 eps - 0.6
+    e2 = np.array([0.22, 0.26, 0.30, 0.34])
+    P2 = 8 * e2 - 1.8                                   # crosses P1 at eps = 0.3
+    assert mod.curve_crossing(e1, P1, e2, P2, 0.28) == approx(0.3, abs=1e-12)
+    # different grids, the crossing between grid points of both: P2 = 8 eps - 1.82 -> 0.305
+    P2b = 8 * e2 - 1.82
+    assert mod.curve_crossing(e1, P1, e2, P2b, 0.28) == approx(0.305, abs=1e-12)
+    assert math.isnan(mod.curve_crossing(e1, P1, e2, P1[:4] * 0 + 0.01, 0.28))
+
+
+def test_time_estimates_c3():
+    """C3: the HK fixed-order (and random-order) estimate calibrated on the cluster's wall
+    times (2026-12-03: 4708-5383 s per job of 250 replicas at N = 10000, against 25 min
+    estimated), and the Deffuant estimate the worst case where every replica runs to the step
+    cap (N >= 16000, and the count runs)."""
+    mod = MODELS["boundedconfidence"]
+    runs = {r.name: r for r in mod.runs("full")}
+    for kind in ("threshold", "fresh"):
+        r = runs[f"hk_{kind}_N10000"]
+        assert 4708 / 3600 <= r.hours <= 5383 / 3600 * 1.1, r.hours
+        assert r.worst_hours >= 5383 / 3600
+    for name, r in runs.items():
+        if name.startswith("deffuant_"):
+            N = int(name.rsplit("_N", 1)[1])
+            if N >= 16000 or name.startswith("deffuant_clusters"):
+                assert r.hours == r.worst_hours, name
+            else:
+                assert r.hours < r.worst_hours, name

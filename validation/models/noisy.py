@@ -12,13 +12,14 @@ the driver's histogram of m (`--bins`) against the exact probability mass of eac
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from pathlib import Path
 
 import numpy as np
 
 from odspy import error_bar_uncertainty, find_outputs
-from odspy.io import Table
+from odspy.io import Provenance, Table
 from odspy.plots.style import color, finish, new_fig
 
 from validation.analysis import chains_dof, ratio_check, save_figure, weighted_ratio
@@ -140,6 +141,18 @@ def _point(prefix: Path, noise_n: float) -> dict:
             "exact_density": mass / width, "prov": samples.provenance, "warnings": warns}
 
 
+def footer_provenance(provs: list[Provenance]) -> Provenance:
+    """The provenance of a figure with one panel per run (B5): the first run's, with every
+    run's noise listed, so the footer describes all panels; runs from different ODSP versions
+    or commits are listed the same way (a footer must not stop the analysis)."""
+    def joined(values: list[str]) -> str:
+        return " / ".join(dict.fromkeys(values))
+    noises = [p.config.get("noise", "?") for p in provs]
+    return dataclasses.replace(provs[0], version=joined([p.version for p in provs]),
+                               commit=joined([p.commit for p in provs]),
+                               config={**provs[0].config, "noise": " / ".join(noises)})
+
+
 def analyse(scale: str, data: Path, figures: Path) -> list[Check]:
     points = [_point(data / _run_name(eps), eps) for eps in NOISE_N]
     ratio = weighted_ratio([p["sim"] for p in points], [p["err"] for p in points],
@@ -156,10 +169,11 @@ def analyse(scale: str, data: Path, figures: Path) -> list[Check]:
                      f"{p['err'] / p['exact']:.2g}")
         ax.title.set_fontsize(8)
         ax.legend(fontsize=7)
-    finish(fig, points[0]["prov"], f"noisy voter, complete graph N = {N}: stationary law of m")
+    finish(fig, footer_provenance([p["prov"] for p in points]),
+           f"noisy voter, complete graph N = {N}: stationary law of m")
     warns = [w for p in points for w in p["warnings"]]
     warns.append(f"error bars from {chains} chains are themselves uncertain by about "
-                 f"+-{100 * error_bar_uncertainty(chains):.0f}%")
+                 f"±{100 * error_bar_uncertainty(chains):.0f}%")
     return [ratio_check(ratio, model=NAME, check=name, source="noisy_voter",
                         quantity="<m^2>_sim / <m^2>_exact (exact birth-death chain), weighted "
                                  "over noise N = " + ", ".join(f"{e:g}" for e in NOISE_N),

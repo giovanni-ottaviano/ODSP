@@ -478,10 +478,11 @@ def stationary_flags(table: Table) -> dict[str, np.ndarray]:
     several, each chain shorter than 50 tau and tau > 2 tau_abs (chains started alike are
     biased the same way, which the spread between them does not show: the plain mean and N
     var(x) may be biased; an x that keeps its sign has tau = tau_abs and is not flagged, nor
-    is any point when the configuration has no `samples`); 'disagree' -- chains disagreeing by more than 3x their own errors on |mean| or
-    Binder (not equilibrated). 'short' concerns the jackknife within one chain, so it is
-    raised only at points with one chain: with several, the errors are leave-one-chain-out
-    (between independent chains) and do not depend on the block length. The several-chain
+    is any point when the configuration has no `samples`); 'disagree' -- chains disagreeing
+    by more than 3x their own errors on |mean| or Binder (not equilibrated). 'short'
+    concerns the jackknife within one chain, so it is raised only at points with one chain:
+    with several, the errors are leave-one-chain-out (between independent chains) and do not
+    depend on the block length. The several-chain
     'sign' rule uses 50 tau, not 10, because tau is estimated within each chain and
     saturates near (chain length) / 15 when the true tau is longer (the driver's rule;
     src/driver/Tasks.hpp): 10 tau would never be reached. Chains that never flip show tau

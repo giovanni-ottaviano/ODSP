@@ -323,8 +323,10 @@ def test_torus_wrapping_probabilities():
         assert total == approx(1.0, abs=1e-12), r
     p01 = theory.torus_wrapping_probability(0, 1, 1.0)
     assert p01 == approx(theory.torus_wrapping_probability(1, 0, 1.0), abs=1e-15)   # square
-    # exact: R^(1)(p_c) = 0.169415435 (Newman & Ziff, Phys. Rev. E 64, 016706 (2001)), the
-    # probability of a cluster wrapping one way but not the other; BKR's 0.3388 = 2 R^(1)
+    # exact: R^(1)(p_c) = 0.169415435 (Newman & Ziff, Phys. Rev. E 64, 016706 (2001), Eq. (15):
+    # CITATIONS["percolation_wrapping"]), the probability of a cluster wrapping one way but not
+    # the other; BKR's 0.3388 = 2 R^(1)
+    assert "0.169415435" in CITATIONS["percolation_wrapping"]
     assert p01 == approx(0.169415435, abs=1e-9)
     # BKR: the probability to freeze into a horizontal or vertical stripe on the square torus is
     # 0.3388...; Olejarz-Krapivsky-Redner (2012), Table I: diagonal (1, +-1) 0.04196
@@ -352,3 +354,67 @@ def test_bounded_confidence_constants():
         assert abs(theory.deffuant_asymptotic_clusters(eps_k) - n) < 1
     c, e = theory.hk_threshold()
     assert c == approx(0.1985) and e == approx(0.0035 / math.sqrt(3))
+
+
+# ---------------------------------------------------------------------------------------------
+# Paper-level clean-up (2026-12-07): D2, A3, C1, C2
+
+def _torus_hitting_time_brute_force(L: int, d: int) -> float:
+    """E_pi T_0 of the simple random walk on the periodic L^d lattice by an exact linear solve:
+    h(0) = 0, h(x) = 1 + sum_y P(x, y) h(y) for x != 0 (P: each of the 2d neighbours with
+    probability 1/(2d); on L = 2 the two neighbours along an axis coincide), averaged over a
+    uniform start x (x = 0 included, with h = 0)."""
+    N = L ** d
+    coords = np.array(np.unravel_index(np.arange(N), (L,) * d)).T
+    P = np.zeros((N, N))
+    for x, c in enumerate(coords):
+        for axis in range(d):
+            for step in (1, -1):
+                n = c.copy()
+                n[axis] = (n[axis] + step) % L
+                P[x, np.ravel_multi_index(tuple(n), (L,) * d)] += 1.0 / (2 * d)
+    A = np.eye(N - 1) - P[1:, 1:]
+    h = np.linalg.solve(A, np.ones(N - 1))
+    return float(h.sum() / N)
+
+
+def test_torus_eigentime_brute_force_d2():
+    """D2: torus_eigentime(L, d) is E_pi T_0, the mean hitting time of a fixed site from a
+    uniform start (eigentime identity), checked against an exact linear solve of the hitting
+    times on tiny tori."""
+    for L, d in ((2, 1), (5, 1), (8, 1), (2, 2), (3, 2), (4, 2), (5, 2), (6, 2), (3, 3), (4, 3)):
+        assert theory.torus_eigentime(L, d) == approx(_torus_hitting_time_brute_force(L, d),
+                                                      rel=1e-10), (L, d)
+
+
+def test_eigentime_is_not_called_the_meeting_time_a3():
+    """A3: M_N = torus_eigentime is E_pi T_0, twice the meeting time of two walks; no text calls
+    it the meeting time."""
+    doc = theory.torus_eigentime.__doc__
+    assert "twice" in doc and "i.e. the exact finite-size meeting time" not in doc
+    source = (ROOT / "validation" / "models" / "voter.py").read_text()
+    assert "torus meeting time" not in source and "meeting time, ~" not in source
+    assert "twice the meeting time" in source
+    text = CITATIONS["voter_lattice"]
+    assert "twice the mean meeting time" in text
+
+
+def test_coarsening_offset_is_phenomenological_c1():
+    """C1: the additive c of l = A t^b + c is a phenomenological offset for early-time and
+    lattice-scale corrections; Huse (conserved dynamics) is cited only as 'cf.'."""
+    from validation.models import majority
+    text = CITATIONS["majority_coarsening"]
+    assert "phenomenological" in text and "cf. D. A. Huse" in text
+    assert "phenomenological" in majority.__doc__
+    assert "(Huse 1986)" not in majority.__doc__
+
+
+def test_citations_newman_ziff_and_onsager_c2():
+    """C2: the wrapping probability the percolation test relies on has its own key (Newman and
+    Ziff 2001, Eq. (15), verified); Onsager's 1949 remark is cited where it appears; nu = 1 is
+    not attributed to the 1944 free-energy paper alone."""
+    nz = CITATIONS["percolation_wrapping"]
+    assert "Newman" in nz and "Ziff" in nz and "016706" in nz and "0.169415435" in nz
+    assert "Rushbrooke" in CITATIONS["ising_magnetization"]
+    assert "(1944) (nu = 1)" not in CITATIONS["ising_exponents"]
+    assert "correlation length" in CITATIONS["ising_exponents"]

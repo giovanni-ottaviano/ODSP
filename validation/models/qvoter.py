@@ -28,12 +28,11 @@ import numpy as np
 
 from odspy import SizeCurve, families, find_crossings, find_outputs
 from odspy.crossings import Crossing
-from odspy.helpers import stationary_caveats
 from odspy.io import Table
 from odspy.plots.style import color, finish, new_fig
 
 from validation.analysis import (R17_CAVEAT, Ratio, chains_dof, ratio_check, save_figure,
-                                 weighted_ratio)
+                                 stationary_notes, weighted_ratio)
 from validation.core import Check, Run, job_hours
 from validation.models._critical import walk_pairs
 from validation.theory import (qvoter_independence_rates, qvoter_mean_field_m, qvoter_pc,
@@ -184,7 +183,7 @@ def _finite_n(scale: str, data: Path, figures: Path) -> Check:
                                   "per p; leave-one-chain-out jackknife, Student-t dof = chains - "
                                   f"1 = {chains_dof(chains):g} (conservative for the weighted "
                                   "ratio)",
-                       warnings=stationary_caveats(t), report_consistency=True,
+                       warnings=stationary_notes([t], [f"N={N}"]), report_consistency=True,
                        dof=chains_dof(chains),
                        figure=save_figure(fig, figures, name))
 
@@ -245,7 +244,7 @@ def _pc(scale: str, data: Path, figures: Path, q: int) -> Check:
                  f"({sigma_off:+.2f} sigma of this measurement)")
     if abs(sigma_off) > 0.5:
         warns.append("the finite-N offset is not negligible against the error: larger N needed")
-    warns += stationary_caveats(t)
+    warns += stationary_notes([t], ["the (N, p) grid"])
 
     fig, axes = new_fig(1, 2)
     a0, a1 = axes[0]

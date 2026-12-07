@@ -159,14 +159,17 @@ the analysis). Merging and analysing all 44 checks takes ~30 s.
 
    | array | jobs | threads | class / limit | estimated CPU-h | longest job (estimate) |
    |---|---|---|---|---|---|
-   | `array_t1_1`, `_2`, `_3` | 1000, 1000, 865 | 1 | default, 4 h | 30, 86, 79 | 0.8 h (HK ordered, N = 10⁴, worst case) |
+   | `array_t1_1`, `_2`, `_3` | 1000, 1000, 715 | 1 | default, 4 h | 53, 35, 77 | 0.75 h |
    | `array_t4` | 896 | 4 | default, 4 h | 253 | 0.7 h |
    | `array_t8` | 108 | 8 | default, 4 h | 88 | 0.6 h (MV L = 128) |
+   | `array_long_t1` | 150 | 1 | long, 2 days | 208 | 2.8 h worst case (HK fixed-order and random-order sweeps, N = 10⁴; 78–90 min measured) |
    | `array_long_t2` | 500 | 2 | long, 2 days | 623 | 12 h worst case (majority stripes L = 256; typically 20–60 min) |
    | `array_long_t4` | 76 | 4 | long, 2 days | 1010 | 4.2 h (voter, largest sizes) |
    | `array_long_t8` | 27 | 8 | long, 2 days | 1500 | 11 h (MV L = 256; Ising L = 256 5.5 h, Potts L = 192 4.2 h) |
 
-   4472 jobs, about 3700 CPU-h. `slurm` logs this table for the jobs not yet done and warns
+   4472 jobs, about 3850 CPU-h (the bounded-confidence estimates recalibrated on the full run's
+   wall times, 2026-12-03: HK sequential sweeps ~20 s per replica at N = 10⁴, scaled as N³;
+   Deffuant at the step cap for N ≥ 16000 and for the count runs). `slurm` logs this table for the jobs not yet done and warns
    when an estimate exceeds its class's limit. The default class's 4 h is 4x its longest
    estimate and the long class's 2 days 4x the longest one: ask for more on shared or
    virtualised nodes (slowdowns of up to 5x were seen on a local virtual machine). A job that

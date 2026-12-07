@@ -56,12 +56,11 @@ import numpy as np
 
 from odspy import (SizeCurve, families, find_crossings, find_outputs, fit,
                    peak_vs_size, search_collapse, slope_at_crossing_vs_size)
-from odspy.helpers import stationary_caveats
 from odspy.io import Table
 from odspy.plots.style import color, finish, new_fig
 
-from validation.analysis import (R17_CAVEAT, chains_dof, exponent_check, plot_exponent,
-                                 save_figure)
+from validation.analysis import (R17_CAVEAT, chains_dof, exponent_check, fit_param_text,
+                                 plot_exponent, save_figure, stationary_notes)
 from validation.core import Check, Run, job_hours
 
 N_BOOT = 2000           # parametric bootstrap draws (crossings, slopes, peaks)
@@ -349,7 +348,8 @@ def read(model: Model, scale: str, data: Path) -> Data:
     s = model.scales[scale]
     prefixes = [data / run_name(L) for L in s.sizes]
     tables = [sweep_table(p) for p in prefixes]
-    caveats = list(dict.fromkeys(c for t in tables for c in stationary_caveats(t)))
+    # odspy's per-file notes, condensed to one line per row (sizes and points named once)
+    caveats = stationary_notes(tables, [f"L={L}" for L in s.sizes])
     caveats += [c for c in (burn_in_caveat(t) for t in tables) if c is not None]
     # chi' = N (<x^2> - <|x|>^2): the plain N (<x^2> - <x>^2) of the Ising m has no peak in a
     # finite system (m changes sign), and near and below T_c the pooled <x> of chains whose
@@ -454,15 +454,13 @@ def crossing_checks(d: Data, figures: Path, binder_target=None,
     return checks, best.x
 
 
-def all_sizes_fit_text(r) -> str:
-    """The finite-size diagnostic of an exponent: the power fit over all sizes."""
+def all_sizes_fit_text(r, points_dof: float) -> str:
+    """The finite-size diagnostic of an exponent: the power fit over all sizes, quoted by the
+    row's own rule (ruling R16b: unscaled error, fit p with the points' dof `points_dof`)."""
     used = np.asarray(r.used, bool)
     sizes = np.asarray(r.x, float)[used]
-    text = (f"finite-size diagnostic: fit over all sizes (L >= {sizes.min():g}): "
-            f"{r.params['b']:.4f} ± {r.errors['b']:.2g}")
-    if r.chi2 is not None:
-        text += f", chi2/dof = {r.chi2:.3g}/{r.dof}, p = {r.p_value:.2g}"
-    return text
+    return (f"finite-size diagnostic: fit over all sizes (L >= {sizes.min():g}): "
+            + fit_param_text(r, "b", points_dof))
 
 
 def _exponent(d: Data, figures: Path, r, predicted: float, name: str, quantity: str,
@@ -477,7 +475,7 @@ def _exponent(d: Data, figures: Path, r, predicted: float, name: str, quantity: 
     # sizes (excluded points and why) are added here.
     warns = list(r.notes) + list(r.warnings) + list(extra)
     warns.append(f"exponent fitted over L >= {s.fit_from}: {FIT_RULE}")
-    warns.append(all_sizes_fit_text(r))
+    warns.append(all_sizes_fit_text(r, d.dof))
     warns.append("effective exponents of successive sizes: "
                  + local_exponents(np.asarray(r.x)[used], np.asarray(r.y)[used],
                                    np.asarray(r.yerr)[used]))

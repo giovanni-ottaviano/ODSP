@@ -159,7 +159,7 @@ odsp --model deffuant --epsilon 0.2 --graph complete --n 1000 --task ensemble --
   (`_timeseries.csv`, `_sweep.csv`, `_fixation.csv`) cover each job's own
   replicas only. A replica that starts in consensus stops at time 0.
 - **Splitting a sweep across jobs**: `--sweep-point i` (with `--sweep`, and
-  `--sweep2`) validates the whole grid but runs only point i (0-based,
+  `--sweep2` if given) validates the whole grid but runs only point i (0-based,
   `--sweep` outer, `--sweep2` inner), with the seed it gets in the full run.
   It writes `prefix_sweep.csv` with the full run's header and that one row,
   the point's own files as `prefix_point<i>_*.csv`, and `sweep-point = i` in
@@ -673,7 +673,7 @@ python/.venv/bin/python -m validation.campaign merge --scale full
 python/.venv/bin/python -m validation.campaign analyse --scale full
 ```
 
-The full scale is about 3700 CPU-h by the models' (conservative) estimates;
+The full scale is about 3850 CPU-h by the models' estimates;
 `campaign list --scale full` prints them per run. Results go to
 `validation/results/<scale>/` (not tracked by git): `summary.md` and
 `summary.csv`, one figure per check in `figures/`, and `log.txt`.

@@ -31,8 +31,10 @@ frozen in stripes, with a warning.
 
 majority.coarsening (ruling R19): the domain size l(t) = 1/rho(t), rho the density of
 unsatisfied (disagreeing) bonds, i.e. the excess energy per bond at T = 0, which scales as the
-inverse domain size (Bray 1994). b in l = A t^b + c against 1/2 (Lifshitz-Allen-Cahn), the
-additive constant being the leading, lattice-scale correction (Huse 1986). The window
+inverse domain size (Bray 1994). b in l = A t^b + c against 1/2 (Lifshitz-Allen-Cahn); the
+additive constant c is a phenomenological offset for early-time and lattice-scale corrections
+(no cited source derives it for non-conserved dynamics; cf. Huse 1986 for an analogous 1/R
+correction under conserved dynamics). The window
 t in [100, L^2/32] sweeps was fixed before the full run, after a reviewer's pilot
 showed the bias of the `length` estimator (FIT_RULE). Errors: bootstrap over whole replicas
 (odspy.coarsening_fit with the trajectories). Diagnostics in the warnings: the plain power fit

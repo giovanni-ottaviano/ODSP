@@ -577,7 +577,9 @@ def test_full_scale_estimates():
     and the jobs over an hour (the long class of slurm.conf.example) are the known ones: the
     finite-size-scaling points at the largest sizes, the L = 256 stripe blocks (worst case: a
     replica that runs to the step cap) and the voter's largest sizes (at the conservative
-    UPDATE_RATE; the small run measured the voter at ~0.5x its estimate)."""
+    UPDATE_RATE; the small run measured the voter at ~0.5x its estimate), and, since the
+    recalibration on the cluster's wall times (C3, 2026-12-07), the HK fixed-order and
+    random-order runs at N = 10000 (78-90 min a job on the cluster)."""
     long_runs = set()
     for name, mod in validation.models.MODELS.items():
         for r in mod.runs("full"):
@@ -587,7 +589,8 @@ def test_full_scale_estimates():
                 long_runs.add(f"{name}/{r.name}")
     assert long_runs == {"ising/fss_L256", "potts/fss_L192", "mv/fss_L256",
                          "majority/stripes_L256", "voter/lattice_1d", "voter/lattice_2d",
-                         "voter/lattice_3d", "voter/ba"}
+                         "voter/lattice_3d", "voter/ba", "boundedconfidence/hk_threshold_N10000",
+                         "boundedconfidence/hk_fresh_N10000"}
 
 
 # --- fix round 1 -------------------------------------------------------------------------------
@@ -846,9 +849,9 @@ def test_one_sided_fit_rows_r16c():
                 sizes="", statistics="", one_sided="below", dof=dof, fit_p=fit_p(r))
     assert not one.p_flagged and not one.flagged and one.fit_fails
     (note,) = one_sided_fit_warnings(one)
-    assert note.startswith("fit p = ") and ("fit p below 0.0027: the line is a summary of the "
-                                            "inequality, not a model; the one-sided test uses "
-                                            "the misfit-scaled error (ruling R16c)") in note
+    # the fit p value itself is stated once, by the fit-quality line (review minor 4)
+    assert note == ("fit p below 0.0027: the line is a summary of the inequality, not a model; "
+                    "the one-sided test uses the misfit-scaled error (ruling R16c)")
     ok = Check(**{**one.__dict__, "fit_p": 0.5})
     assert one_sided_fit_warnings(ok) == []
     two = exponent_check(r, r.params["b"], model="m", check="m.two", quantity="q", source="s",

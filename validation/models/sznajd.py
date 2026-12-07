@@ -41,9 +41,9 @@ from odspy import find_outputs, fit
 from odspy.io import Table
 from odspy.plots.style import color, finish, new_fig
 
-from validation.analysis import (fit_p, fit_quality, one_sided_fit_error, one_sided_fit_warnings,
-                                 one_sided_verdict, plot_ratio, ratio_check, save_figure,
-                                 weighted_ratio)
+from validation.analysis import (fit_p, fit_param_text, fit_quality, one_sided_fit_error,
+                                 one_sided_fit_warnings, one_sided_verdict, plot_ratio, ratio_check,
+                                 save_figure, weighted_ratio)
 from validation.core import Check, Run, job_hours
 from validation.theory import sznajd_complete_exit, sznajd_mean_field_exit
 
@@ -150,6 +150,7 @@ def _complete(scale: str, data: Path, figures: Path) -> Check:
     ff = np.linspace(0.0, 1.0, 101)
     fig = plot_ratio(n[keep] / N[keep], ratio, "initial fraction of +1", logx=False,
                      prov=t.provenance, title="Sznajd, complete graph: exit probability",
+                     groups=[f"N = {k}" for k in N[keep]],
                      absolute=(sim[keep], err[keep], ff, [sznajd_mean_field_exit(f) for f in ff],
                                "P(+1 consensus)"))
     return ratio_check(ratio, model=NAME, check=name, source="sznajd_complete",
@@ -224,8 +225,8 @@ def _lattice(scale: str, data: Path, figures: Path) -> list[Check]:
     widths = ", ".join(f"L={L} {w:.4f} ± {e:.2g}" for L, w, e in zip(Ls, ws, es))
     step_warns = list(warns) + [
         f"widths w(L): {widths}",
-        f"finite-size diagnostic: fit over all sizes (L >= {Ls[0]}): b = {r_all.params['b']:.3f} "
-        f"± {r_all.errors['b']:.2g}"] + fit_quality(r, one_sided=True)
+        f"finite-size diagnostic: fit over all sizes (L >= {Ls[0]}): b = "
+        + fit_param_text(r_all, "b", one_sided=True, digits=3)] + fit_quality(r, one_sided=True)
 
     fig, axes = new_fig(1, 2)
     a0, a1 = axes[0, 0], axes[0, 1]

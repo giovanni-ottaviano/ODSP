@@ -129,8 +129,8 @@ from odspy import find_outputs, fit
 from odspy.io import Outputs
 from odspy.plots.style import color, finish, new_fig
 
-from validation.analysis import (fit_p, fit_quality, one_sided_fit_error, one_sided_fit_warnings,
-                                 one_sided_verdict, save_figure)
+from validation.analysis import (fit_p, fit_param_text, fit_quality, one_sided_fit_error,
+                                 one_sided_fit_warnings, one_sided_verdict, save_figure)
 from validation.core import Check, Run, job_hours
 from validation.theory import (BKR_PERIOD, deffuant_asymptotic_clusters, deffuant_major_threshold,
                                deffuant_window_points, hk_threshold)
@@ -179,21 +179,37 @@ SCALE = {
                     "sync": 2000, "fresh": 500, "block": 250, "seq_block": 250}},
 }
 
-# For the time estimates (Run.hours), Task 11's measurements: a Deffuant replica runs ~500
-# sweeps (the cap D_CAP is the worst case); a synchronous HK replica ~500 rounds of N updates;
-# an ordered / random-order HK replica (O(N) per update) ~6 s on average over the threshold grid
-# at N = 10^4 and ~12 s near the threshold (the worst case), scaled as N^2.
+# For the time estimates (Run.hours; not part of a job's key). Deffuant: a replica runs ~500
+# sweeps (Task 11), the cap D_CAP being the worst case; but a replica left with a pair of
+# isolated stragglers runs to the cap (they meet once every ~N/2 sweeps), and on the cluster
+# every replica of the N >= D_ALL_CAPPED_N runs did (full run, cluster wall_seconds of the .done
+# markers, 2026-12-03: real CPU-h = the worst case), as do the count runs at every N (small run,
+# 2026-11-29: their jobs took the worst-case time or more), so those runs are estimated at the
+# cap. A synchronous HK replica: ~500 rounds of N updates. An ordered / random-order HK replica
+# (O(N) per update, N updates a sweep, and more sweeps to converge as N grows): calibrated on
+# the cluster's wall_seconds of the full run (2026-12-03): 4708-5383 s per job of 250 replicas
+# at N = 10^4, i.e. ~20 s per replica (the first estimate, 6 s scaled as N^2, was ~3.6x low),
+# scaled as N^3, which the small run's markers follow (2026-11-29, mean per replica 0.019,
+# 0.11, 0.77 s at N = 1000, 2000, 4000 against 0.02, 0.16, 1.3 s from 20 s (N/10^4)^3); worst
+# case twice the mean (a job near the threshold).
 D_SWEEPS = 500.0
+D_ALL_CAPPED_N = 16000
 H_SYNC_ROUNDS = 500.0
-H_SEQ_SECONDS = (6.0, 12.0)
+H_SEQ_SECONDS = (20.0, 40.0)
+H_SEQ_POWER = 3
 
 
-def _hours(model: str, update: str, N: int, replicas: int) -> tuple[float, float]:
-    """(expected, worst-case) wall hours of a job of `replicas` replicas on one thread."""
+def _hours(model: str, update: str, N: int, replicas: int,
+           kind: str = "") -> tuple[float, float]:
+    """(expected, worst-case) wall hours of a job of `replicas` replicas on one thread (`kind`:
+    the Deffuant run, "threshold", "complete" or "clusters")."""
     if model == "deffuant":
-        return (job_hours(D_SWEEPS, N, replicas, 1), job_hours(D_CAP, N, replicas, 1))
+        worst = job_hours(D_CAP, N, replicas, 1)
+        if N >= D_ALL_CAPPED_N or kind == "clusters":
+            return worst, worst
+        return job_hours(D_SWEEPS, N, replicas, 1), worst
     if update in ("ordered", "sweep"):
-        mean, worst = (replicas * t * (N / 1e4) ** 2 / 3600.0 for t in H_SEQ_SECONDS)
+        mean, worst = (replicas * t * (N / 1e4) ** H_SEQ_POWER / 3600.0 for t in H_SEQ_SECONDS)
         return mean, worst
     hours = job_hours(H_SYNC_ROUNDS, N, replicas, 1)
     return hours, hours
@@ -250,7 +266,7 @@ def runs(scale: str) -> list[Run]:
         for kind, grid, R in (("threshold", deffuant_grid(N), d["replicas"]),
                               ("complete", complete_grid(N), d["complete"]),
                               ("clusters", [e for e, _ in deffuant_window_points()], d["count"])):
-            hours, worst = _hours("deffuant", "", N, d["block"] or R)
+            hours, worst = _hours("deffuant", "", N, d["block"] or R, kind)
             out.append(Run(f"deffuant_{kind}_N{N}", _deffuant(N) + (
                 "--replicas", str(R), "--sweep", "epsilon=" + _decimals(grid)),
                 seed=SEEDS[f"deffuant_{kind}"] + N, block=d["block"], hours=hours,
@@ -343,6 +359,38 @@ def half_crossing(eps, P) -> float:
         return math.nan
     i = int(above[0])
     return float(eps[i - 1] + (0.5 - P[i - 1]) * (eps[i] - eps[i - 1]) / (P[i] - P[i - 1]))
+
+
+def curve_crossing(eps1, P1, eps2, P2, target: float) -> float:
+    """eps where the curves P1(eps) and P2(eps), each linear between its own grid points, cross
+    with P2 - P1 going upward (the larger N's curve steeper), nearest `target`; over the eps
+    range both grids cover. P2 - P1 is linear between the points of the union of the grids,
+    so each crossing is exact for the interpolated curves. NaN when they do not cross."""
+    e1, p1, e2, p2 = (np.asarray(v, float) for v in (eps1, P1, eps2, P2))
+    lo, hi = max(e1.min(), e2.min()), min(e1.max(), e2.max())
+    grid = np.unique(np.concatenate([e1, e2, [lo, hi]]))
+    grid = grid[(grid >= lo) & (grid <= hi)]
+    diff = np.interp(grid, e2, p2) - np.interp(grid, e1, p1)
+    found = []
+    for i in range(grid.size - 1):
+        a, b = diff[i], diff[i + 1]
+        if a < 0 <= b and b > a:
+            found.append(float(grid[i] + (0 - a) * (grid[i + 1] - grid[i]) / (b - a)))
+    return min(found, key=lambda e: abs(e - target)) if found else math.nan
+
+
+def _successive_crossings(c: dict, target: float) -> str:
+    """A9 (diagnostic, not compared, added after the full-scale data): where the P(one major)
+    curves of successive N cross (curve_crossing, nearest the threshold), one value per pair."""
+    parts = []
+    for (Na, (ea, Pa, _)), (Nb, (eb, Pb, _)) in zip(zip(c["N"], c["curves"]),
+                                                    zip(c["N"][1:], c["curves"][1:])):
+        x = curve_crossing(ea, Pa, eb, Pb, target)
+        parts.append(f"N={Na}/{Nb} " + (f"{x:.4f}" if math.isfinite(x) else "none"))
+    return ("diagnostic, not compared, added after the full-scale data: the P(one major) "
+            "curves of successive N cross (each curve linear between its grid points; the "
+            "upward crossing nearest eps*) at " + ", ".join(parts) + "; no error is attached "
+            "and no prediction is made for this crossing")
 
 
 def _crossing(eps: np.ndarray, k: np.ndarray, R: np.ndarray, rng: np.random.Generator,
@@ -467,6 +515,7 @@ def _deffuant_threshold(scale: str, data: Path, figures: Path) -> Check:
               "only: not their opinion grid (400 states per unit) nor the rounding of 1.871",
               "step cap verified by replay without the cap (Task 11 review, N = 8000, eps = "
               "0.27042): 0 of 400 replicas change their major count (150 were capped)"]
+    warns.append(_successive_crossings(c, eps0))
     warns += _run_warnings(c, "one-major runs", True) + _run_warnings(comp, "complete-consensus "
                                                                       "runs", True)
     name = "deffuant.threshold"
@@ -524,8 +573,8 @@ def _deffuant_clusters(scale: str, data: Path, figures: Path) -> list[Check]:
                               f"{SETTLE_FROM} and {D_CAP} sweeps (settled)")
 
     name = "deffuant.clusters"
-    fig, axes = new_fig()
-    a0 = axes[0, 0]
+    fig, axes = new_fig(1, 2)
+    a0, a1 = axes[0, 0], axes[0, 1]
     xs = np.linspace(1.5, 8.0, 200)
     a0.plot(xs, 2 * xs / BKR_PERIOD, "-", color=color(7), lw=0.8, label="1/(L eps), L = 2.155")
     a0.plot(xs, xs, "--", color="#888888", lw=0.8, label="1/(2 eps)")
@@ -538,6 +587,16 @@ def _deffuant_clusters(scale: str, data: Path, figures: Path) -> list[Check]:
             label="BKR count")
     a0.set(xlabel="Delta = 1/(2 eps)", ylabel="major clusters (> eps N agents)")
     a0.legend(fontsize=6.5)
+    # B7: the drift that sets the flags, count - BKR count against N for each window
+    Nq = np.array([q[0] for q in per_N], float)
+    for k, n in enumerate(ns):
+        st = np.array([_count_stat(q[1][k]) for q in per_N])
+        a1.errorbar(Nq * (1 + 0.03 * (k - 1)), st[:, 0] - n, yerr=st[:, 1], fmt="osD"[k % 3] + "-",
+                    ms=4, lw=0.8, color=color(k), capsize=0,
+                    label=f"{n} major (eps = {pts[k].eps:.4f})")
+    a1.axhline(0.0, color=color(7), lw=1, label="BKR count")
+    a1.set(xscale="log", xlabel="N", ylabel="mean major clusters - BKR count")
+    a1.legend(fontsize=6.5)
     fig = finish(fig, find_outputs(data / f"deffuant_clusters_N{N}").provenance,
                  "Deffuant (mu = 1/2), complete graph: major clusters")
     figure = save_figure(fig, figures, name)
@@ -635,17 +694,19 @@ def _hk_clusters(scale: str, data: Path, figures: Path) -> Check:
     # R16c: the stricter, misfit-scaled error; replica errors: points' dof infinity
     b = r.params["b"]
     eb, dof = one_sided_fit_error(r, "b", math.inf)
-    warns = [f"slope at every N: " + _fmt_list([q[0] for q in per_N],
-                                              [q[5].params["b"] for q in per_N],
-                                              [q[5].errors["b"] for q in per_N]),
+    # every slope quoted by the row's rule (R16c): odspy's error, misfit-scaled when scaled
+    warns = [f"slope at every N (odspy's errors, misfit-scaled where chi2/nu > 1: the row's "
+             f"rule, R16c): "
+             + _fmt_list([q[0] for q in per_N], [q[5].params["b"] for q in per_N],
+                         [q[5].errors["b"] for q in per_N]),
              f"implied cluster spacing 1/b = {1 / b:.3f} eps (BHT 2009: slightly more than 2, "
              f"~2.2 on a semi-infinite interval; Wang et al. 2017 mean field: 2.29); against "
              f"Wang et al.'s slope 1/2.29 = {WANG_SLOPE:.4f}: {(b - WANG_SLOPE) / eb:+.1f} "
              "errors (information: an estimate without an error)",
              "update: synchronous, as BHT 2009 (Wang et al. 2017: a mean-field equation without "
              "update order); one-sided, so it detects overcounting only",
-             f"counting only ODSP's `clusters` (>= 1% of N): slope {r1.params['b']:.4f} ± "
-             f"{r1.errors['b']:.2g} (small central clusters left out)"]
+             f"counting only ODSP's `clusters` (>= 1% of N): slope "
+             f"{fit_param_text(r1, 'b', one_sided=True)} (small central clusters left out)"]
     warns += fit_quality(r, one_sided=True)
     capped = sum(q[7] for q in per_N)
     if capped:

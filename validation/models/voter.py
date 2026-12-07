@@ -3,9 +3,10 @@ probability, consensus-time scaling on lattices in d = 1, 2, 3 and on Barabasi-A
 networks, and the decay of the active-link density on the square lattice.
 
 Each check is a ratio of simulation to exact theory (predicted 1) or an exponent fixed by theory
-(2 for T ~ L^2 in 1D, 1 elsewhere once the known logarithms or the exact finite-size meeting
-time are divided out). The active-link density is compared with the exact rho(t) as a ratio;
-its exponent form is kept as a diagnostic.
+(2 for T ~ L^2 in 1D, 1 elsewhere once the known logarithms or the exact finite-torus mean
+hitting time E_pi T_0 -- twice the meeting time of two walks -- are divided out). The
+active-link density is compared with the exact rho(t) as a ratio; its exponent form is kept as
+a diagnostic.
 """
 
 from __future__ import annotations
@@ -193,6 +194,15 @@ def _exit(scale: str, data: Path, figures: Path) -> Check:
                        warnings=_censored_warning(t, "up"), figure=save_figure(fig, figures, name))
 
 
+def refit_warnings(r) -> list[str]:
+    """The warnings of the plain fit r (T against N), attached to the fit they belong to when
+    the row reports a refit of the same points (T N / M_N or T ln N against N): an exclusion
+    applies to both fits (the refit uses exactly the points r used), anything else (e.g. a
+    note on r's own errors) is r's and is labelled so (A4)."""
+    return [f"{w} (before both fits: the refit uses the same points)" if "excluded" in w
+            else f"plain fit of T against N (not the row's fit): {w}" for w in r.warnings]
+
+
 def _size_fit(prefix: Path, factor=None):
     """Consensus time against N (sweep table), y multiplied by factor(N) when given, fitted to
     A N^b. Capped runs switch to the driver's median (robust while fewer than half are
@@ -208,14 +218,16 @@ def _size_fit(prefix: Path, factor=None):
         return r, warns, reps
     u = np.asarray(r.used, bool)
     g = factor(r.x)
-    warns += r.warnings      # exclusions made before the refit
+    warns += refit_warnings(r)
     return fit(r.x[u], r.y[u] * g[u], r.yerr[u] * g[u]), warns, reps
 
 
 def _lattice(scale: str, data: Path, figures: Path, d: int) -> Check:
     """d = 1: T ~ L^b, b = 2. d = 2, 3: T ~ N ln N and T ~ N, both of the form T ~ M_N, the
-    exact finite-torus meeting time of two random walks (torus_eigentime; Cox 1989), which
-    carries the slowly converging corrections (M_N / (N ln N) drifts by 6% over L = 8..48 in
+    exact finite-torus mean hitting time of a site from stationarity, M_N = E_pi T_0 =
+    sum 1/lambda_k (torus_eigentime), i.e. twice the meeting time of two random walks (Cox
+    1989: T is asymptotically proportional to the meeting time), which carries the slowly
+    converging corrections (M_N / (N ln N) drifts by 6% over L = 8..48 in
     2D, M_N / N by 1/L in 3D) that would bias b by 0.02-0.04. So b is fitted to
     T N / M_N ~ N^b, b = 1; since M_N / (N ln N) -> 1/pi in 2D and M_N / N -> 1.516 in 3D,
     this is the same exponent as T / ln N ~ N and T ~ N asymptotically. In 1D M_N = (L^2-1)/6
@@ -230,8 +242,9 @@ def _lattice(scale: str, data: Path, figures: Path, d: int) -> Check:
             return np.array([n / torus_eigentime(round(n ** (1 / d)), d) for n in N])
         r, warns, reps = _size_fit(data / f"lattice_{d}d", factor)
         form = "N ln N / pi" if d == 2 else "1.516 N"
-        quantity = (f"b in T N / M_N ~ N^b (T: mean consensus time, sweeps; M_N: exact torus "
-                    f"meeting time, ~ {form})")
+        quantity = (f"b in T N / M_N ~ N^b (T: mean consensus time, sweeps; M_N = E_pi T_0: "
+                    f"exact torus hitting time of a site from stationarity, twice the meeting "
+                    f"time of two walks, ~ {form})")
         ylabel, b = "T N / M_N (sweeps)", 1.0
     prov = _sweep(data / f"lattice_{d}d").provenance
     fig = plot_exponent(r, b, "N" if d > 1 else "L", ylabel, prov=prov,

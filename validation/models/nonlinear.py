@@ -151,7 +151,8 @@ def _exit(scale: str, data: Path, figures: Path) -> Check:
                            f"alpha {a:g}: " + ",".join(f"{f:g}" for f in ups)
                            for a, ups in EXIT_UP.items()),
                        statistics=f"{R} replicas per point; binomial errors at the exact p",
-                       warnings=warns, figure=save_figure(fig, figures, name))
+                       warnings=warns, report_consistency=True,
+                       figure=save_figure(fig, figures, name))
 
 
 def _ratio_axes(ax, ratio: Ratio, xlabel: str, logx: bool) -> None:
@@ -206,7 +207,7 @@ def _time(scale: str, data: Path, figures: Path) -> Check:
                        sizes="; ".join(f"alpha {s[0]:g}: N=" + ",".join(map(str, s[1]))
                                        for s in sets),
                        statistics=f"{R} replicas per N", warnings=warns,
-                       figure=save_figure(fig, figures, name))
+                       report_consistency=True, figure=save_figure(fig, figures, name))
 
 
 def analyse(scale: str, data: Path, figures: Path) -> list[Check]:

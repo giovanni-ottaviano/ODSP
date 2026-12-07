@@ -43,9 +43,8 @@ from pathlib import Path
 
 import numpy as np
 
-from odspy.helpers import stationary_caveats
-
-from validation.analysis import chains_dof, plot_ratio, ratio_check, save_figure, weighted_ratio
+from validation.analysis import (chains_dof, plot_ratio, ratio_check, save_figure, stationary_notes,
+                                 weighted_ratio)
 from validation.core import Check, Run, job_hours
 from validation.models._critical import (Model, Stats, burn_in_caveat, collapse_checks,
                                          crossing_checks, exponent_checks, fss_runs, read,
@@ -148,7 +147,7 @@ def _exact_check(scale: str, data: Path, figures: Path, kind: str) -> Check:
                                           "solution", prov=t.provenance,
                      absolute=(sim, err, Ts, [theory(x) for x in Ts], ylabel), logx=False)
     chains = int(np.min(t["chains"]))
-    warnings = stationary_caveats(t)
+    warnings = stationary_notes([t], [f"L={L}"])
     burn = burn_in_caveat(t)
     if burn is not None:
         warnings.append(burn)

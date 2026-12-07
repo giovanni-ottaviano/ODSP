@@ -66,8 +66,9 @@ def test_replica_ratio():
     assert bad.p_value < 1e-6
     c = ratio_check(bad, model="m", check="m.r", quantity="q", source="voter_interface_2d",
                     sizes="", statistics="", report_consistency=True)
-    assert len(c.warnings) == 2 and "T^2/dof (Hotelling)" in c.warnings[0]
-    assert "inconsistent" in c.warnings[1]
+    # the statistic is stated once (A5): one line saying the points are inconsistent
+    assert len(c.warnings) == 1 and "T^2/dof (Hotelling)" in c.warnings[0]
+    assert "inconsistent" in c.warnings[0]
     good = ratio_check(r, model="m", check="m.r", quantity="q", source="voter_interface_2d",
                        sizes="", statistics="", report_consistency=True)
     assert len(good.warnings) == 1 and good.warnings[0].startswith("consistency over 6 points")
@@ -87,13 +88,14 @@ def test_exponent_check():
                        warnings=["given"], figure="m.b")
     assert c.measured == r.params["b"] and c.error == r.errors["b"] and c.predicted == 1.0
     assert c.warnings[0] == "given"
-    assert any(w.startswith("fit: chi2/dof") and "p = " in w for w in c.warnings)
-    # a poor fit and the fit's own warnings are carried along
+    assert any(w.startswith("fit: chi2/dof") and "fit p = " in w for w in c.warnings)
+    # the fit's own warnings are carried along; a poor fit is the fit p's business (A1: no
+    # second 'poor fit' threshold of 0.01 next to the 0.0027 rule)
     yb = y * (1 + 0.3 * np.array([1, -1, 1, -1, 1]))
     rb = fit(np.append(x, np.nan), np.append(yb, 1.0), np.append(0.01 * y, 1.0))
     cb = exponent_check(rb, 1.0, model="m", check="m.b", quantity="q", source="voter_lattice",
                         sizes="", statistics="")
-    assert any("poor fit" in w for w in cb.warnings)
+    assert not any("poor fit" in w for w in cb.warnings) and cb.fit_p < 0.0027
     assert any("NaN" in w for w in cb.warnings)
     assert any("misfit scaling" in w and "not applied" in w for w in cb.warnings)   # R16b
 
@@ -229,3 +231,262 @@ def test_one_sided_fit_error_r16c():
     text = " ".join(fit_quality(noisy, one_sided=True))
     assert "R16c" in text and "errors scaled by" in text and "not applied" not in text
     assert "R16b" in " ".join(fit_quality(noisy))                                # two-sided
+
+
+# ---------------------------------------------------------------------------------------------
+# Paper-level clean-up (2026-12-07): warning texts (A1, A2, A5) and figures (B1-B4, B6, B8)
+
+def test_fit_quality_quotes_the_rows_fit_p_a1():
+    """A1: a chi2-fit row quotes its own goodness of fit, the F-form fit p of ruling R16b (the
+    fit p column), labelled as such; never odspy's plain chi2 p nor a second 'poor fit'
+    threshold (0.01) next to the 0.0027 rule."""
+    import dataclasses
+
+    from validation.analysis import fit_p, fit_quality
+    x, y, noisy, clean = _fits()
+    bad = fit(x, y * (1 + 0.3 * np.array([1, -1, 1, -1, 1])), 0.01 * y)
+    for r in (noisy, clean, bad):
+        for d in (7.0, math.inf):
+            text = "; ".join(fit_quality(r, points_dof=d))
+            assert f"fit p = {fit_p(r, d):.2g}" in text
+            assert "poor fit" not in text and "< 0.01" not in text
+            assert text.startswith(f"fit: chi2/dof = {r.chi2:.3g}/{r.dof}")   # smoke._FIT_NU
+            if d == 7.0:
+                assert "F(3, 7)" in text and f"p = {r.p_value:.2g}" not in text.replace(
+                    f"fit p = {fit_p(r, d):.2g}", "")
+    # one-sided rows (R16c): fit p shown, not a flag; the scaled error kept, said so
+    text = "; ".join(fit_quality(noisy, one_sided=True))
+    assert f"fit p = {fit_p(noisy):.2g}" in text and "not a flag" in text
+    assert "errors scaled by" in text and "poor fit" not in text
+    # a Hotelling fit has no fit p column: its own p, labelled, and no poor-fit line
+    hot = dataclasses.replace(bad, chi2_expected=3.5, poor=True)
+    text = "; ".join(fit_quality(hot))
+    assert "Hotelling p = " in text and "poor fit" not in text and "fit p =" not in text
+
+
+def test_fit_param_text_follows_the_rows_rule_a1():
+    """A1: a diagnostic fit quoted next to a row follows the row's rule: the unscaled error and
+    the F-form fit p for a two-sided chi2-fit row (R16b), the misfit-scaled error for a
+    one-sided row (R16c)."""
+    from validation.analysis import fit_p, fit_param_text, unscaled_error
+    _, _, noisy, _ = _fits()
+    two = fit_param_text(noisy, "b", points_dof=7.0)
+    assert f"{noisy.params['b']:.4f} ± {unscaled_error(noisy, 'b'):.2g}" in two
+    assert f"fit p = {fit_p(noisy, 7.0):.2g}" in two and "unscaled" in two
+    assert f"{noisy.errors['b']:.2g}" not in two.replace(f"{unscaled_error(noisy, 'b'):.2g}", "")
+    one = fit_param_text(noisy, "b", one_sided=True)
+    assert f"{noisy.params['b']:.4f} ± {noisy.errors['b']:.2g}" in one and "misfit-scaled" in one
+    assert "chi2/dof" not in two and "chi2/nu" in two        # never matched as the row's own fit
+
+
+def test_ratio_check_states_the_statistic_once_a5():
+    """A5: with report_consistency the statistic is not repeated when the points are
+    inconsistent: one line says both."""
+    bad = weighted_ratio([1.0, 1.5, 0.5], [0.01, 0.01, 0.01], [1.0, 1.0, 1.0])
+    c = ratio_check(bad, model="m", check="m.r", quantity="q", source="voter_complete", sizes="",
+                    statistics="", report_consistency=True)
+    assert len(c.warnings) == 1 and "inconsistent" in c.warnings[0]
+    assert sum(w.count("chi2/dof = ") for w in c.warnings) == 1
+
+
+def _sweep_table(name, rows, **cfg):
+    from pathlib import Path
+
+    from odspy.io import Provenance, Table
+    cols = {k: np.array([r[k] for r in rows], float) for k in rows[0]}
+    return Table(Path(name), "sweep", Provenance(config={k: str(v) for k, v in cfg.items()}),
+                 cols, list(cols))
+
+
+def test_stationary_notes_one_line_per_row_a2():
+    """A2: odspy's per-file stationary notes of several tables (one per size) are condensed into
+    one line: which sizes and how many points have rare sign changes, that only the plain mean
+    and N var(x) are affected, and the error-bar uncertainty once; other caveats are kept."""
+    from odspy.helpers import stationary_caveats
+
+    from validation.analysis import stationary_notes
+    flip = {"tau": 30.0, "tau_abs": 2.0, "chains": 16}
+    calm = {"tau": 2.0, "tau_abs": 1.0, "chains": 16}
+    t16 = _sweep_table("fss_L16_sweep.csv", [{"temperature": 2.0, **flip},
+                                             {"temperature": 2.2, **flip},
+                                             {"temperature": 2.5, **calm}],
+                       samples=1000, blocks=20, sweep="temperature=2.0,2.2,2.5")
+    t32 = _sweep_table("fss_L32_sweep.csv", [{"temperature": 2.1, **flip},
+                                             {"temperature": 2.2, **calm},
+                                             {"temperature": 2.4, **calm}],
+                       samples=1000, blocks=20, sweep="temperature=2.1,2.2,2.4")
+    raw = stationary_caveats(t16) + stationary_caveats(t32)
+    assert sum("changes sign only rarely" in c for c in raw) == 2
+    notes = stationary_notes([t16, t32], ["L=16", "L=32"])
+    assert len(notes) == 1, notes
+    line = notes[0]
+    assert "L=16: 2 of 3 points" in line and "L=32: 1 of 3 points" in line
+    assert "plain mean" in line and "N var(x)" in line and "Binder" in line and "fine" in line
+    assert line.count("uncertain by about") == 1 and "16 chains" in line and "18%" in line
+    # no sign change anywhere: the error-bar note alone, once
+    quiet = stationary_notes([_sweep_table("a_sweep.csv", [{"temperature": 2.5, **calm}],
+                                           samples=1000, blocks=20, sweep="temperature=2.5")] * 2,
+                             ["L=8", "L=16"])
+    assert quiet == ["error bars from 16 chains are themselves uncertain by about ±18%"]
+    # other caveats (chains that disagree) are kept as odspy writes them
+    dis = _sweep_table("d_sweep.csv", [{"temperature": 2.0, "tau_abs": 1.0, "chains": 4,
+                                        "abs_mean_err": 0.05, "abs_mean_err_within": 0.01,
+                                        "binder_err": 0.01, "binder_err_within": 0.01}],
+                       samples=1000, blocks=20, sweep="temperature=2.0")
+    notes = stationary_notes([dis], ["L=8"])
+    assert any("disagree" in n for n in notes) and len(notes) == 2
+
+
+def _draw(fig):
+    fig.canvas.draw()
+    return fig.canvas.get_renderer()
+
+
+def test_polish_wraps_titles_a_b1():
+    """B1: a single-panel title longer than the figure is wrapped to fit at the saved size."""
+    from validation.analysis import polish
+    r = fit(np.array([10.0, 20.0, 40.0, 80.0]), np.array([20.0, 41.0, 79.0, 161.0]),
+            np.full(4, 2.0))
+    fig = plot_exponent(r, 1.0, "L", "y", title="2D Ising (Metropolis): 1/nu from |dU/dT| at "
+                        "the exact T_c ~ L^(1/nu), and some more words to make it long")
+    polish(fig)
+    ren = _draw(fig)
+    box = fig.get_suptitle and fig._suptitle.get_window_extent(ren)
+    assert box.x0 >= 0 and box.x1 <= fig.bbox.width + 0.5
+    assert "\n" in fig._suptitle.get_text()
+
+
+def _data_points_px(ax):
+    pts = []
+    for line in ax.get_lines():
+        xy = line.get_transform().transform(np.asarray(line.get_xydata(), float))
+        pts.append(xy[np.all(np.isfinite(xy), axis=1)])
+    for col in ax.collections:
+        for seg in getattr(col, "get_segments", lambda: [])():
+            seg = col.get_transform().transform(np.asarray(seg, float))
+            for a, b in zip(seg[:-1], seg[1:]):
+                pts.append(a + np.linspace(0, 1, 50)[:, None] * (b - a))
+    return np.vstack(pts)
+
+
+def test_polish_moves_legends_off_the_data_b3():
+    """B3: a legend never covers a data point or an error bar: it goes to a free corner, or
+    outside the axes when there is none."""
+    from validation.analysis import polish
+    from odspy.plots.style import new_fig
+    fig, axes = new_fig()
+    ax = axes[0, 0]
+    x = np.linspace(0, 1, 30)
+    ax.errorbar(x, x, yerr=0.05, fmt="o", label="rising points")        # free: top left
+    ax.plot(x, np.full_like(x, 0.95), label="flat line near the top")    # (blocks upper right)
+    ax.legend(loc="upper right")
+    polish(fig)
+    ren = _draw(fig)
+    box = ax.get_legend().get_window_extent(ren)
+    pts = _data_points_px(ax)
+    inside = ((pts[:, 0] >= box.x0) & (pts[:, 0] <= box.x1) & (pts[:, 1] >= box.y0)
+              & (pts[:, 1] <= box.y1))
+    assert not inside.any()
+    # data everywhere: a short legend gets room above the data (the y axis raised), a tall one
+    # leaves the axes
+    gx, gy = np.meshgrid(np.linspace(0, 1, 25), np.linspace(0, 1, 25))
+    for entries in (1, 12):
+        fig, axes = new_fig()
+        ax = axes[0, 0]
+        ax.plot(gx.ravel(), gy.ravel(), "o", ms=2, label="everywhere")
+        for k in range(entries - 1):
+            ax.plot([], [], label=f"entry {k}")
+        ax.legend()
+        polish(fig)
+        ren = _draw(fig)
+        box, abox = ax.get_legend().get_window_extent(ren), ax.get_window_extent(ren)
+        pts = _data_points_px(ax)
+        assert not ((pts[:, 0] >= box.x0) & (pts[:, 0] <= box.x1) & (pts[:, 1] >= box.y0)
+                    & (pts[:, 1] <= box.y1)).any()
+        outside = box.x0 >= abox.x1 or box.y1 <= abox.y0 or box.y0 >= abox.y1 or box.x1 <= abox.x0
+        assert outside == (entries == 12)
+        assert (ax.get_ylim()[1] > 1.1) == (entries == 1)
+
+
+def test_polish_log_ticks_do_not_collide_b2():
+    """B2: on a log axis spanning less than two decades the tick labels never overlap (no
+    minor labels such as '3x10^3 4x10^3' side by side), and some labels remain."""
+    from validation.analysis import polish
+    from odspy.plots.style import new_fig
+    for lo, hi in ((2000.0, 32000.0), (16.0, 128.0), (3000.0, 9000.0), (1000.0, 1e6)):
+        fig, axes = new_fig()
+        ax = axes[0, 0]
+        ax.plot([lo, hi], [1.0, 2.0], "o")
+        ax.set(xscale="log")
+        polish(fig)
+        ren = _draw(fig)
+        boxes = [t.get_window_extent(ren) for t in ax.get_xticklabels(minor=False)
+                 + ax.get_xticklabels(minor=True)
+                 if t.get_visible() and t.get_text() and lo * 0.999 <= t.get_position()[0]
+                 <= hi * 1.001]
+        assert len(boxes) >= 2, (lo, hi)
+        boxes.sort(key=lambda b: b.x0)
+        for a, b in zip(boxes, boxes[1:]):
+            assert a.x1 < b.x0, (lo, hi)
+
+
+def test_polish_no_offset_notation_b4():
+    """B4: no '+9.999e-1' offset on ratio axes: the numbers are written out."""
+    from validation.analysis import polish
+    ratio = weighted_ratio([0.9861, 0.9699, 0.9383], [1e-6, 1e-6, 2e-6],
+                           [0.98600, 0.96980, 0.93821])
+    fig = plot_ratio([1.5, 1.7, 1.9], ratio, "T", logx=False,
+                     absolute=([0.9861, 0.9699, 0.9383], [1e-6] * 3, [1.5, 1.9], [0.99, 0.93], "m"))
+    polish(fig)
+    _draw(fig)
+    for ax in fig.axes:
+        assert ax.yaxis.get_offset_text().get_text() == ""
+
+
+def test_plot_exponent_residual_panel_b8():
+    """B8: an exponent figure has a residual panel under the main one: data / fit - 1 with
+    error bars (the theory curve relative to the fit too), so per-mille deviations show."""
+    x = np.array([10.0, 20.0, 40.0, 80.0, 160.0])
+    y = 3.0 * x * (1 + 0.002 * np.array([1, -1, 1, -1, 1]))
+    r = fit(x, y, 0.001 * y)
+    fig = plot_exponent(r, 1.0, "L", "T")
+    main, resid = fig.axes[:2]
+    assert main.get_xscale() == "log" and resid.get_xscale() == "log"
+    pts = np.concatenate([ln.get_ydata() for ln in resid.get_lines()
+                          if ln.get_marker() == "o"])
+    assert np.allclose(np.sort(pts), np.sort(y / r.predict(x) - 1.0))
+    assert "fit" in resid.get_ylabel()
+    # a power+c fit (linear axes) gets one too
+    rc = fit(x, 0.5 * x + 3 + 0.01 * np.array([1, -1, 1, -1, 1]), np.full(5, 0.02),
+             model="power+c")
+    assert len(plot_exponent(rc, 1.0, "t", "l").axes) == 2
+
+
+def test_plot_ratio_groups_b6():
+    """B6: points of different groups (e.g. N) are told apart by colour and marker, with a
+    legend entry each."""
+    ratio = weighted_ratio([0.5, 0.6, 0.5, 0.61], [0.01] * 4, [0.5, 0.6, 0.5, 0.6])
+    fig = plot_ratio([0.3, 0.4, 0.3, 0.4], ratio, "f", logx=False, groups=["N = 10"] * 2
+                     + ["N = 20"] * 2, absolute=([0.5, 0.6, 0.5, 0.61], [0.01] * 4, [0, 1],
+                                                 [0, 1], "P"))
+    for ax in fig.axes:
+        labels = ax.get_legend_handles_labels()[1]
+        assert "N = 10" in labels and "N = 20" in labels
+    colours = {ln.get_color() for ln in fig.axes[1].get_lines() if ln.get_marker() not in
+               ("None", "", None)}
+    assert len(colours) >= 2
+
+
+def test_save_figure_survives_a_polish_failure(tmp_path, monkeypatch):
+    """polish() uses matplotlib internals; if it fails (another matplotlib version) the figure
+    is saved unpolished with a warning instead of aborting the model's analysis."""
+    import validation.analysis as an
+
+    def broken(fig):
+        raise AttributeError("no such private attribute")
+    monkeypatch.setattr(an, "polish", broken)
+    x = np.array([10.0, 20.0, 40.0, 80.0])
+    r = fit(x, 2.0 * x, 0.02 * 2.0 * x)
+    with pytest.warns(RuntimeWarning, match="polish"):
+        assert an.save_figure(plot_exponent(r, 1.0, "N", "T"), tmp_path, "m.p") == "m.p"
+    assert (tmp_path / "m.p.png").exists() and (tmp_path / "m.p.pdf").exists()

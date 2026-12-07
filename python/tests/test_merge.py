@@ -431,3 +431,48 @@ def test_merged_command_is_the_merged_run(odsp_bin, tmp_path):
     got, csv = _without_csv(_command_args(f"{tmp_path / 'again'}_replicas.csv"))
     assert got == _without_csv(_command_args(f"{full}_replicas.csv"))[0]
     assert csv == str(tmp_path / "again") and again.provenance.config["replicas"] == "10"
+
+
+# ------------------------------------------------------------------ deferred minors (D1)
+
+def test_merge_prefix_sharing_a_stem(odsp_bin, tmp_path):
+    """A longer prefix that shares a stem (p1 / p10) is neither read as an input's file nor
+    removed as a stale output: only files named for the exact prefix count."""
+    _, jobs = _points(odsp_bin, tmp_path, SWEEP3 + " --replicas 6", 3)
+    p1 = _run(odsp_bin, tmp_path / "p1", SWEEP3 + " --replicas 6 --sweep-point 1")
+    p10 = _run(odsp_bin, tmp_path / "p10", SWEEP3 + " --replicas 6 --sweep-point 2")
+    before = sorted(f.name for f in tmp_path.glob("p10_*"))
+    assert before
+    merged = merge(tmp_path / "m", [jobs[0], p1, jobs[2]])    # p1 is point 1 only
+    assert sorted(merged.points) == [0, 1, 2]
+    # an output prefix p1 over the inputs' folder: p10's files survive the stale clean-up
+    merge(tmp_path / "p", [jobs[0], jobs[1], p10])
+    merge(tmp_path / "p1x", [jobs[0], jobs[1], jobs[2]])
+    out = tmp_path / "m1"
+    (tmp_path / "m10_sweep.csv").write_text(Path(f"{p10}_sweep.csv").read_text())
+    merge(out, jobs)
+    assert (tmp_path / "m10_sweep.csv").exists()
+    assert sorted(f.name for f in tmp_path.glob("p10_*")) == before
+
+
+def test_merge_refuses_point_outside_the_grid(odsp_bin, tmp_path):
+    """A --sweep-point beyond the sweep's grid is refused, naming the grid."""
+    _, jobs = _points(odsp_bin, tmp_path, SWEEP3 + " --replicas 6", 3)
+    cfg = Path(f"{jobs[2]}_config.txt")
+    cfg.write_text(cfg.read_text().replace("sweep-point = 2", "sweep-point = 7")
+                   .replace("sweep-point=2", "sweep-point=7"))
+    assert "7" in read_config(cfg)["sweep-point"]
+    with pytest.raises(InputError, match="outside the sweep"):
+        merge(tmp_path / "m", jobs)
+    assert not list(tmp_path.glob("m_*"))
+
+
+def test_merge_refuses_ensemble_points_mixed_with_whole_run(odsp_bin, tmp_path):
+    """Ensemble inputs with and without --sweep-point are refused in either order (a whole
+    sweep is not merged with its points)."""
+    whole = _run(odsp_bin, tmp_path / "whole", SWEEP3 + " --replicas 6")
+    point = _run(odsp_bin, tmp_path / "pt", SWEEP3 + " --replicas 6 --sweep-point 1")
+    for inputs in ([point, whole], [whole, point]):
+        with pytest.raises(InputError, match="some inputs have a --sweep-point"):
+            merge(tmp_path / "m", inputs)
+        assert not list(tmp_path.glob("m_*"))

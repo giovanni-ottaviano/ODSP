@@ -94,7 +94,9 @@ CITATIONS: dict[str, str] = {
         "Part I\", Phys. Rev. 60, 252 (1941); L. Onsager, \"Crystal statistics. I. A "
         "two-dimensional model with an order-disorder transition\", Phys. Rev. 65, 117 (1944)"),
     "ising_magnetization": (
-        "L. Onsager, discussion remark, Suppl. Nuovo Cimento 6, 261 (1949) (announced the "
+        "L. Onsager, discussion remark at the IUPAP conference on statistical mechanics, "
+        "Florence, May 1949, Suppl. Nuovo Cimento 6, 261 (1949) (in the discussion closing "
+        "G. S. Rushbrooke's paper, pp. 251-261, as cited by Baxter 2011, ref. [12]; announced the "
         "result, obtained with B. Kaufman, without a derivation; the 1944 paper, Phys. Rev. 65, "
         "117, gives the free energy only); C. N. Yang, \"The spontaneous magnetization of a "
         "two-dimensional Ising model\", Phys. Rev. 85, 808 (1952) (first published derivation); "
@@ -105,7 +107,12 @@ CITATIONS: dict[str, str] = {
         "transition\", Phys. Rev. 65, 117 (1944); R. J. Baxter, Exactly Solved Models in "
         "Statistical Mechanics (Academic Press, London, 1982), ch. 7"),
     "ising_exponents": (
-        "L. Onsager, Phys. Rev. 65, 117 (1944) (nu = 1); C. N. Yang, Phys. Rev. 85, 808 (1952) "
+        "nu = 1: the correlation length of the exact solution diverges as |T - Tc|^-1 (L. "
+        "Onsager, Phys. Rev. 65, 117 (1944), the transfer-matrix solution, and B. Kaufman and "
+        "L. Onsager, \"Crystal statistics. III. Short-range order in a binary Ising lattice\", "
+        "Phys. Rev. 76, 1244 (1949), the correlations; textbook statement: M. Kardar, MIT 8.334 "
+        "lecture notes, \"The two dimensional Ising model\" (lecture 19); the primary source of "
+        "the |T - Tc|^-1 law was not verified here); C. N. Yang, Phys. Rev. 85, 808 (1952) "
         "(beta = 1/8); E. Barouch, B. M. McCoy and T. T. Wu, \"Zero-field susceptibility of "
         "the two-dimensional Ising model near Tc\", Phys. Rev. Lett. 31, 1409 (1973) (gamma = "
         "7/4: chi = C0 |1 - Tc/T|^(-7/4) + C1 |1 - Tc/T|^(-3/4) + O(1)); T. T. Wu, B. M. McCoy, "
@@ -190,13 +197,22 @@ CITATIONS: dict[str, str] = {
         "ordering kinetics\", Adv. Phys. 43, 357 (1994): curvature-driven coarsening with a "
         "non-conserved order parameter, characteristic length l(t) ~ t^(1/2); the excess energy "
         "per bond (at T = 0 the density rho of unsatisfied bonds) scales as 1/l, so l = 1/rho; "
-        "D. A. Huse, \"Corrections to late-stage behavior in spinodal decomposition: Lifshitz-"
-        "Slyozov scaling and Monte Carlo simulations\", Phys. Rev. B 34, 7845 (1986) (CONSERVED "
-        "dynamics: corrections to R ~ t^(1/3) of relative order 1/R, i.e. an additive "
-        "lattice-scale constant; cited only as the analogue of the form l = A t^b + c assumed "
-        "here for non-conserved coarsening); "
+        "the additive c of the fitted form l = A t^b + c is a phenomenological offset for "
+        "early-time and lattice-scale corrections, derived by none of these sources for "
+        "non-conserved dynamics (cf. D. A. Huse, \"Corrections to late-stage behavior in "
+        "spinodal decomposition: Lifshitz-Slyozov scaling and Monte Carlo simulations\", Phys. "
+        "Rev. B 34, 7845 (1986), corrections of relative order 1/R to R ~ t^(1/3) for "
+        "CONSERVED dynamics); "
         "V. Spirin, P. L. Krapivsky and S. Redner, Phys. Rev. E 63, 036118 (2001) (zero-"
         "temperature Glauber dynamics in 2D: energy density decaying as t^(-1/2))"),
+    "percolation_wrapping": (
+        "M. E. J. Newman and R. M. Ziff, \"A fast Monte Carlo algorithm for site or bond "
+        "percolation\", Phys. Rev. E 64, 016706 (2001) (arXiv:cond-mat/0101295), Eqs. (14)-(15): "
+        "the probability that critical percolation on the square torus has a cluster wrapping "
+        "around exactly one axis, R^(1)(p_c) = 0.169415435, equal to Pinson's pi(1, 0) (H. T. "
+        "Pinson, J. Stat. Phys. 75, 1167 (1994)); the value validation/tests/test_theory.py "
+        "checks theory.torus_wrapping_probability(0, 1) against (BKR's stripe probability "
+        "0.3388 = 2 R^(1))"),
     "sznajd_complete": (
         "derived here (theory.sznajd_complete_exit) from include/SznajdModel.hpp as implemented: "
         "on the complete graph the first agreeing ordered pair converts every other node, so "
@@ -463,9 +479,10 @@ def qvoter_mean_field_m(q: int, p: float) -> float:
 def torus_eigentime(L: int, d: int) -> float:
     """sum over the non-zero modes k of 1 / lambda_k, lambda_k = 1 - (1/d) sum_i cos(2 pi k_i / L),
     for the simple random walk on the periodic L^d lattice: by the eigentime identity (Aldous &
-    Fill, ch. 3) the mean number of steps to hit a fixed site from a uniform start, i.e. the
-    exact finite-size meeting time of the coalescing walks dual to the voter model (in units of
-    the walk's steps). It grows as N G_d (G_3 = 1.516386, Watson) with a relative 1/L correction
+    Fill, ch. 3) E_pi T_0, the mean number of steps to hit a fixed site from a uniform start
+    (in units of the walk's steps); this is twice the mean meeting time of two independent
+    walks (their difference is the same walk run at double speed), the coalescing walks dual
+    to the voter model. It grows as N G_d (G_3 = 1.516386, Watson) with a relative 1/L correction
     in 3D, as N (ln N / pi + const) in 2D and is (L^2 - 1)/6 on the ring. Cox (1989): in
     d >= 2 the mean consensus time is asymptotically proportional to it."""
     if L < 2 or d < 1:

@@ -490,3 +490,78 @@ def test_save_figure_survives_a_polish_failure(tmp_path, monkeypatch):
     with pytest.warns(RuntimeWarning, match="polish"):
         assert an.save_figure(plot_exponent(r, 1.0, "N", "T"), tmp_path, "m.p") == "m.p"
     assert (tmp_path / "m.p.png").exists() and (tmp_path / "m.p.pdf").exists()
+
+
+def _stripes_like_figure():
+    """The full-scale majority.stripes figure (values of the 2026-12 cluster run): its legend
+    is about as wide as the axes, which made polish() collapse the layout (rect width < 0)."""
+    from odspy.plots.style import color, finish, new_fig
+    sizes = np.array([16, 32, 64, 128, 256], float)
+    fracs = [0.3221, 0.3354, 0.3363, 0.3414, 0.3356]
+    errs = [0.0023, 0.0024, 0.0033, 0.0034, 0.0047]
+    fig, axes = new_fig()
+    ax = axes[0, 0]
+    ax.errorbar(1 / sizes, fracs, yerr=errs, fmt="o", ms=4, color=color(0), capsize=0,
+                label="simulation")
+    ax.axhline(0.33883087, color=color(1), lw=1, label="percolation crossing P01 + P10 = 0.3388")
+    ax.set(xlim=(0, 1.1 / 16), xlabel="1 / L", ylabel="fraction frozen in stripes")
+    ax.legend()
+    return finish(fig, None, "majority rule at T = 0, periodic L x L: frozen stripes")
+
+
+def test_polish_keeps_a_wide_legend_inside(tmp_path):
+    """A legend nearly as wide as its axes is wrapped and kept inside, over no data; the layout
+    never collapses (no warning, rect sane) and the figure saves."""
+    import warnings as w
+
+    from validation.analysis import _data_px, _renderer, polish
+    fig = _stripes_like_figure()
+    with w.catch_warnings():
+        w.simplefilter("error")
+        polish(fig)
+        assert save_figure(fig, tmp_path, "m.s") == "m.s"
+    x0, y0, width, height = fig.get_layout_engine().get()["rect"]
+    assert width > 0.5 and height > 0.5
+    ax = fig.axes[0]
+    leg = ax.get_legend()
+    assert not getattr(leg, "_odsp_outside", False)
+    r = _renderer(fig)
+    box, ext = ax.get_window_extent(r), leg.get_window_extent(r)
+    assert box.x0 <= ext.x0 and ext.x1 <= box.x1 and box.y0 <= ext.y0 and ext.y1 <= box.y1
+    pts = _data_px(ax, False)
+    under = ((pts[:, 0] >= ext.x0) & (pts[:, 0] <= ext.x1)
+             & (pts[:, 1] >= ext.y0) & (pts[:, 1] <= ext.y1))
+    assert not under.any()
+
+
+@pytest.mark.filterwarnings("ignore:constrained_layout not applied")   # the drawing itself
+def test_inside_never_collapses_the_layout():
+    """_inside narrows the layout rect by the decorations' overflow, but never below half the
+    figure: an outside legend wider than the figure cannot drive the width to zero or below."""
+    from odspy.plots.style import new_fig
+
+    from validation.analysis import _inside
+    fig, axes = new_fig()
+    ax = axes[0, 0]
+    ax.plot([0, 1], [0, 1], label="x" * 120)
+    leg = ax.legend(loc="upper left", bbox_to_anchor=(1.02, 1.0))
+    leg._odsp_outside = True
+    _inside(fig)
+    x0, y0, width, height = fig.get_layout_engine().get()["rect"]
+    assert width >= 0.5 and height >= 0.5
+
+
+def test_save_figure_saves_after_polish_broke_the_layout(tmp_path, monkeypatch):
+    """If polish fails after damaging the layout (e.g. a collapsed rect), save_figure resets the
+    layout and still saves the figure, with a warning."""
+    import validation.analysis as an
+
+    def breaks(fig):
+        fig.get_layout_engine().set(rect=(0.0, 0.0, -0.6, 1.0))
+        raise RuntimeError("layout collapsed")
+    monkeypatch.setattr(an, "polish", breaks)
+    x = np.array([10.0, 20.0, 40.0, 80.0])
+    r = fit(x, 2.0 * x, 0.04 * x)
+    with pytest.warns(RuntimeWarning, match="polish"):
+        assert an.save_figure(plot_exponent(r, 1.0, "N", "T"), tmp_path, "m.q") == "m.q"
+    assert (tmp_path / "m.q.png").exists() and (tmp_path / "m.q.pdf").exists()

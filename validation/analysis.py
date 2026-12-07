@@ -542,13 +542,37 @@ def _relegend(ax, leg, ncols: int):
     artists, so error bars keep their look), font size and title, at its first location."""
     handles, labels = ax.get_legend_handles_labels()
     by_label = dict(zip(labels, handles))
+    keys = [getattr(t, "_odsp_label", t.get_text()) for t in leg.texts]
     texts = [t.get_text() for t in leg.texts]
     title = leg.get_title().get_text()
-    new = ax.legend([by_label[t] for t in texts], texts, ncols=ncols, fontsize=leg._fontsize,
+    new = ax.legend([by_label[k] for k in keys], texts, ncols=ncols, fontsize=leg._fontsize,
                     title=title or None, loc=getattr(leg, "_odsp_first_loc", leg._loc),
                     columnspacing=1.0)
     new._odsp_first_loc = getattr(leg, "_odsp_first_loc", leg._loc)
+    new._odsp_wrapped = getattr(leg, "_odsp_wrapped", False)
+    for t, k in zip(new.texts, keys):
+        t._odsp_label = k
     return new
+
+
+def _wrap_wide_legend(ax, leg, renderer) -> bool:
+    """A legend too wide to fit inside its axes (a long label, or tick labels that narrowed the
+    axes) has its labels wrapped at word boundaries until it fits, once; True if it changed.
+    Each wrapped text keeps its original label (_odsp_label) for _relegend."""
+    leg._odsp_wrapped = True
+    box, ext = ax.get_window_extent(renderer), leg.get_window_extent(renderer)
+    pad = _BORDERAXESPAD * renderer.points_to_pixels(leg._fontsize)
+    room = box.width - 2 * pad - renderer.points_to_pixels(6.0)
+    if ext.width <= room or not leg.texts:
+        return False
+    widest = max(t.get_window_extent(renderer).width for t in leg.texts)
+    target = widest - (ext.width - room)          # the frame and handles keep their width
+    if target <= 0:
+        return False
+    for t in leg.texts:
+        t._odsp_label = getattr(t, "_odsp_label", t.get_text())
+        _fit_text(t, renderer, target)
+    return True
 
 
 def _place_legends(fig: Figure) -> None:
@@ -565,6 +589,9 @@ def _place_legends(fig: Figure) -> None:
         for ax in fig.axes:
             leg = ax.get_legend()
             if leg is None or getattr(leg, "_odsp_outside", False):
+                continue
+            if not getattr(leg, "_odsp_wrapped", False) and _wrap_wide_legend(ax, leg, renderer):
+                changed = True              # narrower now: place it from scratch
                 continue
             spot = _free_spot(ax, leg, renderer, margin)
             if spot is None and getattr(leg, "_odsp_relaxed", False):
@@ -619,6 +646,9 @@ def polish(fig: Figure) -> Figure:
     return fig
 
 
+_MIN_RECT = 0.5    # _inside never narrows the layout to less than half the figure
+
+
 def _inside(fig: Figure) -> None:
     """Keep every axes' decorations (labels, tick labels, an outside legend) inside the
     figure: constrained layout can leave a y label a few pixels past the edge after the
@@ -641,6 +671,8 @@ def _inside(fig: Figure) -> None:
         x0, y0, w, h = engine.get()["rect"]
         left, right = (over[0] + 2) / W if over[0] else 0.0, (over[1] + 2) / W if over[1] else 0.0
         bottom, top = (over[2] + 2) / H if over[2] else 0.0, (over[3] + 2) / H if over[3] else 0.0
+        if w - left - right < _MIN_RECT or h - bottom - top < _MIN_RECT:
+            return              # an overflow this large is not a few pixels: never collapse
         engine.set(rect=(x0 + left, y0 + bottom, w - left - right, h - bottom - top))
 
 
@@ -654,6 +686,9 @@ def save_figure(fig: Figure, figures: Path, name: str) -> str:
     except Exception as e:                      # cosmetic step: never lose the analysis
         warnings.warn(f"{name}: figure polish failed ({e!r}); saved unpolished",
                       RuntimeWarning, stacklevel=2)
+        engine = fig.get_layout_engine()        # polish may have left the layout broken
+        if engine is not None and hasattr(engine, "get") and "rect" in engine.get():
+            engine.set(rect=(0.0, 0.0, 1.0, 1.0))
     save(fig, figures, name)
     return name
 

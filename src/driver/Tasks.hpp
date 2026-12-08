@@ -675,6 +675,46 @@ inline std::string error_bar_note(int chains, int blocks) {
     return os.str();
 }
 
+// Sign changes of a sampled series: consecutive NON-ZERO samples of opposite
+// sign. Exact zeros are skipped (the last non-zero sign is kept).
+inline long long count_sign_changes(const std::vector<double>& x) {
+    long long changes = 0;
+    int last = 0;
+    for (double v : x) {
+        const int sign = v > 0.0 ? 1 : v < 0.0 ? -1 : 0;
+        if (sign == 0) continue;
+        if (last != 0 && sign != last) ++changes;
+        last = sign;
+    }
+    return changes;
+}
+
+// Is the sampled x sign-symmetric by the model, so that "x never changes sign
+// in a chain" means the chain is stuck on one side? It needs the +-1
+// magnetization (m, mean, omega) of a binary rule that treats +1 and -1 alike:
+// voter, rf-voter, noisy voter, majority (either tie rule), q-voter
+// (independence or anticonformity are both symmetric), nonlinear voter,
+// majority-vote, Sznajd, and Ising only without a field. Zealots of any kind
+// bias a side, Potts / multi-opinion alphabets and continuous opinions have no
+// +-1 magnetization, and an order parameter >= 0, |m| or an energy keeps its
+// sign by construction (a "never changed sign" alarm would be false).
+template <typename T>
+bool x_sign_symmetric(const Setup<T>& s, const TaskParams& t) {
+    if constexpr (!std::is_integral<T>::value) {
+        (void)s; (void)t;
+        return false;
+    } else {
+        if (t.observable != "m" && t.observable != "mean" && t.observable != "omega") return false;
+        if (!s.init.zealots.empty() || !s.context.binary) return false;
+        static const char* const symmetric_models[] = {"voter", "rf-voter", "noisy-voter", "majority", "qvoter",
+                                                       "nonlinear-voter", "majority-vote", "sznajd", "ising"};
+        bool known = false;
+        for (const char* name : symmetric_models) known |= s.model.name == name;
+        if (!known) return false;
+        return s.model.name != "ising" || s.model.h == 0.0;
+    }
+}
+
 template <typename T>
 Row task_stationary(const TaskParams& t, const Setup<T>& s, unsigned seed, const std::string& prefix, bool verbose,
                     int threads = 1) {
@@ -779,6 +819,22 @@ Row task_stationary(const TaskParams& t, const Setup<T>& s, unsigned seed, const
     double tau = 0.0, tau_abs = 0.0;
     for (const Chain& ch : chains) { tau += ch.st.tau_m / R; tau_abs += ch.st.tau_abs_m / R; }
 
+    // Sign changes per chain (only where x is sign-symmetric: see x_sign_symmetric).
+    const bool sign_symmetric = x_sign_symmetric<T>(s, t);
+    double sign_changes = std::nan(""), sign_changes_min = std::nan("");
+    long long chains_few_changes = 0;
+    if (sign_symmetric) {
+        long long total = 0, fewest = -1;
+        for (const Chain& ch : chains) {
+            const long long k = count_sign_changes(ch.st.m);
+            total += k;
+            fewest = fewest < 0 ? k : std::min(fewest, k);
+            chains_few_changes += k < 2;
+        }
+        sign_changes = static_cast<double>(total);
+        sign_changes_min = static_cast<double>(std::max(fewest, 0LL));
+    }
+
     Row row;
     std::vector<double> estimate, error, error_within;
     for (const auto& [name, f] : estimators) {
@@ -825,6 +881,9 @@ Row task_stationary(const TaskParams& t, const Setup<T>& s, unsigned seed, const
         xi_err = R == 1 ? stats::jackknife_error2(s0, s_min, t.blocks, xi_of) : stats::jackknife_error2(s0, s_min, R, xi_of);
         row.insert(row.end(), {{"xi", xi}, {"xi_err", xi_err}, {"xi_over_L", xi / L}, {"xi_over_L_err", xi_err / L}});
     }
+    // Last, so that every other column keeps its place.
+    row.push_back({"sign_changes", sign_changes});
+    row.push_back({"sign_changes_min", sign_changes_min});
 
     // G(r) averaged over all samples; error from block means (one block per
     // chain with several chains, else --blocks blocks of the single chain).
@@ -919,7 +978,8 @@ Row task_stationary(const TaskParams& t, const Setup<T>& s, unsigned seed, const
         // the saturated estimates. It also needs tau(x) > 2 tau(|x|): an x that
         // keeps its sign (an order parameter >= 0, an energy) has tau(x) =
         // tau(|x|) and nothing to flip. Flips that never happen in any chain
-        // leave tau(x) ~ tau(|x|) too, so they cannot be seen at all.
+        // leave tau(x) ~ tau(|x|) too: where x is sign-symmetric they are caught
+        // by the sign-change count (sign_changes_min) and its NOTE below.
         if (R == 1 && block < 10.0 * tau_abs)
             std::cout << "  WARNING: jackknife blocks of " << fmt(block, 3) << " samples are not much longer than the"
                       << " autocorrelation time; errors may be underestimated (use more --samples or a larger --interval).\n";
@@ -930,6 +990,15 @@ Row task_stationary(const TaskParams& t, const Setup<T>& s, unsigned seed, const
             std::cout << "  NOTE: x changes sign only rarely within a chain (autocorrelation " << fmt(tau, 3)
                       << " samples, chains of " << t.samples << ") and the chains may start alike: the plain mean and"
                       << " N var(x), and their errors, may be biased; |mean|, abs_susceptibility and Binder are fine.\n";
+        // A chain with fewer than 2 sign changes has not sampled both signs
+        // repeatedly (it may never have flipped at all, which tau(x) cannot
+        // show): its plain mean and N var(x) are biased. Both NOTEs may print.
+        if (sign_symmetric && sign_changes_min < 2.0)
+            std::cout << "  NOTE: x changed sign fewer than 2 times in "
+                      << (R > 1 ? std::to_string(chains_few_changes) + " of " + std::to_string(R) + " chains" : std::string("the chain"))
+                      << " (sign changes: total " << static_cast<long long>(sign_changes) << ", fewest per chain "
+                      << static_cast<long long>(sign_changes_min) << "): the plain mean and N var(x), and their errors,"
+                      << " are unreliable; |mean|, abs_susceptibility and Binder are fine.\n";
         // Chains that disagree far beyond their own errors have not reached the
         // same stationary state (burn-in too short, or stuck in different
         // states). Checked on sign-independent quantities: the sign of x may

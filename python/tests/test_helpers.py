@@ -488,3 +488,41 @@ def test_summarise_samples_picks_the_named_observable():
     assert by_arg.values["mean"][0] == pytest.approx(cols["energy"].mean())
     with pytest.raises(InputError, match="no observable column 'rho'"):
         summarise_samples(t, {"dims": "10x10"}, observable="rho")
+
+
+def test_stationary_flags_never_from_sign_changes_min():
+    # a chain with fewer than 2 sign changes (the driver's count); NaN = x not sign-symmetric
+    t = sweep_table([{"temperature": 2.0 + 0.1 * i, "tau": 2.0, "tau_abs": 1.0, "chains": 4,
+                      "sign_changes": 10.0, "sign_changes_min": m}
+                     for i, m in enumerate([0.0, 1.0, 2.0, math.nan])],
+                    samples=1000, blocks=20, sweep="temperature=2.0:2.3:0.1")
+    assert list(stationary_flags(t)["never"]) == [True, True, False, False]
+    caveats = stationary_caveats(t)
+    never = [c for c in caveats if "fewer than 2 times" in c]
+    assert len(never) == 1, caveats
+    line = never[0]
+    assert line.startswith("syn_sweep.csv: ") and "at 2 of 4 points" in line
+    assert "temperature=2" in line and "temperature=2.1" in line
+    assert "plain mean and N var(x)" in line and "unreliable" in line
+    assert "|mean|, abs_susceptibility and Binder are fine" in line
+
+
+def test_stationary_flags_never_absent_columns():
+    # old CSVs (no sign-change columns): no new flag, the others unchanged
+    rows = [{"temperature": 2.0, "tau": 30.0, "tau_abs": 2.0, "chains": 1},
+            {"temperature": 2.5, "tau": 2.0, "tau_abs": 1.0, "chains": 1}]
+    t = sweep_table(rows, samples=1000, blocks=20, sweep="temperature=2.0,2.5")
+    flags = stationary_flags(t)
+    assert not flags["never"].any() and list(flags["sign"]) == [True, False]
+    assert not any("fewer than 2 times" in c for c in stationary_caveats(t))
+
+
+def test_stationary_flags_never_on_a_driver_sweep(outputs):
+    # a real sweep CSV: the driver's last two columns feed the flag (Ising h = 0: finite)
+    from odspy.io import read_table
+    t = read_table(outputs["stat2"] + "_sweep.csv")
+    assert t.names[-2:] == ["sign_changes", "sign_changes_min"]
+    never = stationary_flags(t)["never"]
+    assert never.shape == (len(t),)
+    expect = np.asarray(t["sign_changes_min"], float) < 2
+    assert list(never) == list(expect)

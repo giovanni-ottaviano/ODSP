@@ -306,6 +306,7 @@ def exponent_check(r: FitResult, predicted: float, *, model: str, check: str, qu
 # (odspy.helpers.stationary_caveats); every other caveat is kept as it is.
 _SIGN_NOTE = "changes sign only rarely"
 _ERROR_BAR_NOTE = "are themselves uncertain by about"
+_NEVER_NOTE = "fewer than 2 times in some chain"
 
 
 def stationary_notes(tables: Sequence[Table], labels: Sequence[str]) -> list[str]:
@@ -321,15 +322,21 @@ def stationary_notes(tables: Sequence[Table], labels: Sequence[str]) -> list[str
     other: list[str] = []
     sign: list[str] = []
     top = 0.0
+    fewer = 0                            # points where some chain changed sign < 2 times
     groups: dict[str, int] = {}          # "chains" / "jackknife blocks" -> how many
     for t, label in zip(tables, labels):
         other += [c for c in stationary_caveats(t)
-                  if _SIGN_NOTE not in c and _ERROR_BAR_NOTE not in c and c not in other]
-        flags = stationary_flags(t)["sign"]
-        if flags.any():
-            n, k = len(t), int(flags.sum())
+                  if _SIGN_NOTE not in c and _NEVER_NOTE not in c
+                  and _ERROR_BAR_NOTE not in c and c not in other]
+        flags = stationary_flags(t)
+        rare, never = flags["sign"], flags["never"]
+        if (rare | never).any():
+            n, k = len(t), int((rare | never).sum())
             sign.append(f"{label}: {'all' if k == n else k} of {n} points")
-            top = max(top, float(np.nanmax(np.asarray(t["tau"], float)[flags])))
+            if rare.any():
+                top = max(top, float(np.nanmax(np.asarray(t["tau"], float)[rare])))
+            if never.any():
+                fewer += int(never.sum())
         config = t.provenance.config
         blocks = int(float(config.get("blocks", 20)))
         chains = (np.asarray(t["chains"], float) if t.has("chains")
@@ -346,8 +353,11 @@ def stationary_notes(tables: Sequence[Table], labels: Sequence[str]) -> list[str
             if groups else "")
     out = list(other)
     if sign:
+        detail = ([f"autocorrelation of x up to {top:.3g} samples"] if top > 0 else []) + (
+            [f"some chain changed sign fewer than 2 times at {fewer} point"
+             f"{'' if fewer == 1 else 's'}"] if fewer else [])
         line = ("x changes sign only rarely within a chain at " + ", ".join(sign)
-                + f" (autocorrelation of x up to {top:.3g} samples): only the plain mean <x> and "
+                + f" ({'; '.join(detail)}): only the plain mean <x> and "
                 "N var(x), and their errors, may be biased; |x|, chi' and the Binder cumulant "
                 "are fine")
         out.append(line + (f"; {bars}" if bars else ""))

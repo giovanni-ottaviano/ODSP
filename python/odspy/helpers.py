@@ -479,14 +479,17 @@ def stationary_flags(table: Table) -> dict[str, np.ndarray]:
     biased the same way, which the spread between them does not show: the plain mean and N
     var(x) may be biased; an x that keeps its sign has tau = tau_abs and is not flagged, nor
     is any point when the configuration has no `samples`); 'disagree' -- chains disagreeing
-    by more than 3x their own errors on |mean| or Binder (not equilibrated). 'short'
+    by more than 3x their own errors on |mean| or Binder (not equilibrated); 'never' -- some
+    chain changed sign fewer than 2 times (the driver's `sign_changes_min` column, finite only
+    where x is sign-symmetric by the model; false everywhere for a table without it): the
+    plain mean and N var(x) are unreliable, whatever tau(x) says. 'short'
     concerns the jackknife within one chain, so it is raised only at points with one chain:
     with several, the errors are leave-one-chain-out (between independent chains) and do not
     depend on the block length. The several-chain
     'sign' rule uses 50 tau, not 10, because tau is estimated within each chain and
     saturates near (chain length) / 15 when the true tau is longer (the driver's rule;
     src/driver/Tasks.hpp): 10 tau would never be reached. Chains that never flip show tau
-    ~ tau_abs and cannot be flagged."""
+    ~ tau_abs and are caught by 'never' instead."""
     config = _config(table)
     blocks = _cfg_int(config, "blocks", 20)
     samples = _cfg_int(config, "samples", 0)
@@ -509,7 +512,8 @@ def stationary_flags(table: Table) -> dict[str, np.ndarray]:
         for name in ("abs_mean", "binder"):
             err, within = col(name + "_err"), col(name + "_err_within")
             disagree |= (chains > 1) & (err > 3.0 * within)
-    return {"short": short, "sign": sign, "disagree": disagree}
+    never = np.isfinite(col("sign_changes_min")) & (col("sign_changes_min") < 2.0)
+    return {"short": short, "sign": sign, "disagree": disagree, "never": never}
 
 
 def stationary_caveats(table: Table) -> list[str]:
@@ -555,6 +559,12 @@ def stationary_caveats(table: Table) -> list[str]:
                    f"{top:.3g} samples, chains of {samples} samples) and the chains may start "
                    "alike: the plain mean and N var(x), and their errors, may be biased; "
                    "|mean|, abs_susceptibility and Binder are fine")
+    if flags["never"].any():
+        idx = np.flatnonzero(flags["never"])
+        out.append(f"{where}x changed sign fewer than 2 times in some chain "
+                   f"{_points_text([labels[i] for i in idx], n)}: the plain mean and N var(x), "
+                   "and their errors, are unreliable there; |mean|, abs_susceptibility and "
+                   "Binder are fine")
     if flags["disagree"].any():
         idx = np.flatnonzero(flags["disagree"])
         out.append(f"{where}the chains disagree far more than their own errors allow (|mean| or "

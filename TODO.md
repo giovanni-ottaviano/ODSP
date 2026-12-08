@@ -296,9 +296,11 @@ transitions). Open items found along the way:
   biases the correlation length low in finite systems as domains grow (the
   majority coarsening uses 1/rho instead; b = 0.459 from `length` against
   ~0.49 from 1/rho). Subtract the ensemble m^2, or document the estimator.
-- **Sign changes per chain (S).** A driver quantity counting the sign changes
-  of x in each stationary chain: chains that never change sign are invisible
-  to the current rare-sign-change note (tau(x) ~ tau(|x|) then).
+- ~~**Sign changes per chain (S).**~~ Done 2026-12-08: the stationary task
+  counts the sign changes of x per chain (`sign_changes`, `sign_changes_min`;
+  NaN where x is not sign-symmetric), the driver and odspy note chains with
+  fewer than 2 (chains that never change sign were invisible to the
+  rare-sign-change note).
 - **Reproducibility note.** Trajectories depend on the C++ standard library's
   distributions and `std::shuffle` (e.g. `uniform_int_distribution`, the HK
   sweep orders): the same seed gives the same results with the same library,

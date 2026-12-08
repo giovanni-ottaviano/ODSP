@@ -557,7 +557,12 @@ The suite never looks more certain than the data is:
   biased the same way, so the plain mean and N var(x) and their errors may be
   biased; |mean|, abs_susceptibility and Binder are fine either way; tau(x) is
   estimated within each chain, so chains that never flip at all show tau(x) ~
-  tau(|x|) and cannot be flagged: a missing note does not clear the plain mean)
+  tau(|x|) and escape that rule), a chain with fewer than 2 sign changes (the
+  driver's `sign_changes` column, the total over the chains, and
+  `sign_changes_min`, the fewest in any one chain, both NaN when x is not
+  sign-symmetric by the model; the plain mean and N var(x), and their
+  errors, are unreliable; |mean|, abs_susceptibility and Binder are fine; no
+  note where the columns are NaN or absent, e.g. older files)
   and chains that disagree far beyond their own errors (not equilibrated).
 
 Library entry points (`import odspy`): `find_outputs`, `read_table`, `families`,

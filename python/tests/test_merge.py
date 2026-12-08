@@ -290,6 +290,39 @@ def test_merge_stationary_points(odsp_bin, tmp_path):
     assert merged.get("sweep") is not None
 
 
+def _drop_last_columns(prefix, k):
+    """Rewrite the sweep table of `prefix` without its last k columns (an old driver's CSV)."""
+    path = Path(f"{prefix}_sweep.csv")
+    lines = [ln if ln.startswith("#") else ",".join(ln.split(",")[:-k])
+             for ln in path.read_text().splitlines()]
+    path.write_text("\n".join(lines) + "\n")
+
+
+def test_merge_stationary_points_keep_sign_change_columns(odsp_bin, tmp_path):
+    base = ("--model ising --task stationary --sweep temperature=2.2,2.3 --dims 6x6 "
+            "--replicas 2 --samples 20 --seed 3")
+    full, jobs = _points(odsp_bin, tmp_path, base, 2)
+    merged = merge(tmp_path / "merged", jobs)
+    t, ref = merged.get("sweep"), read_table(f"{full}_sweep.csv")
+    assert t.names[-2:] == ["sign_changes", "sign_changes_min"] == ref.names[-2:]
+    for c in ("sign_changes", "sign_changes_min"):
+        assert np.asarray(t[c], float) == pytest.approx(np.asarray(ref[c], float))
+    assert np.all(np.isfinite(np.asarray(t["sign_changes_min"], float)))
+
+
+def test_merge_refuses_old_and_new_stationary_points(odsp_bin, tmp_path):
+    """merge.py's rule for mismatched columns (_check_headers) applies: a point table written
+    before the sign-change columns existed cannot be joined with one that has them."""
+    base = ("--model ising --task stationary --sweep temperature=2.2,2.3 --dims 6x6 "
+            "--replicas 2 --samples 20 --seed 3")
+    _, jobs = _points(odsp_bin, tmp_path, base, 2)
+    _drop_last_columns(jobs[0], 2)
+    with pytest.raises(InputError, match="different columns") as err:
+        merge(tmp_path / "m", jobs)
+    assert "lacks columns the other has" in str(err.value) and "older driver" in str(err.value)
+    assert not list(tmp_path.glob("m_*"))
+
+
 def test_merge_single_stationary_run(odsp_bin, tmp_path):
     """A stationary run without --sweep (one job: samples, histogram, states) has nothing to
     join: its files are copied with the merged preamble; two such runs are refused."""

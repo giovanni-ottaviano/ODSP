@@ -337,6 +337,50 @@ def test_stationary_notes_one_line_per_row_a2():
     assert any("disagree" in n for n in notes) and len(notes) == 2
 
 
+def test_stationary_notes_never_flipping_in_the_condensed_line():
+    """Points with a chain that never changed sign (sign_changes_min < 2) join the single
+    condensed sign line (no second line), even where the tau rule does not fire."""
+    from validation.analysis import stationary_notes
+    calm = {"tau": 2.0, "tau_abs": 1.0, "chains": 16, "sign_changes": 50.0}
+    t = _sweep_table("n_sweep.csv", [{"temperature": 2.0, **calm, "sign_changes_min": 0.0},
+                                     {"temperature": 2.2, **calm, "sign_changes_min": 1.0},
+                                     {"temperature": 2.5, **calm, "sign_changes_min": 9.0}],
+                     samples=1000, blocks=20, sweep="temperature=2.0,2.2,2.5")
+    notes = stationary_notes([t], ["L=16"])
+    assert len(notes) == 1, notes
+    line = notes[0]
+    assert "L=16: 2 of 3 points" in line and "fewer than 2 times at 2 points" in line
+    assert "plain mean" in line and "N var(x)" in line and "Binder" in line
+    assert line.count("uncertain by about") == 1
+    # one table with both kinds of point: still one line, the union of the points
+    both = _sweep_table("b_sweep.csv", [{"temperature": 2.0, "tau": 30.0, "tau_abs": 2.0,
+                                         "chains": 16, "sign_changes_min": 5.0},
+                                        {"temperature": 2.2, **calm, "sign_changes_min": 0.0},
+                                        {"temperature": 2.5, **calm, "sign_changes_min": 5.0}],
+                        samples=1000, blocks=20, sweep="temperature=2.0,2.2,2.5")
+    notes = stationary_notes([both], ["L=8"])
+    assert len(notes) == 1 and "L=8: 2 of 3 points" in notes[0], notes
+
+
+def test_stationary_notes_point_with_both_rules_counted_once():
+    """One point that triggers the tau rule and the never rule is one point of one line."""
+    from odspy.helpers import stationary_flags
+
+    from validation.analysis import stationary_notes
+    row = {"temperature": 2.0, "tau": 30.0, "tau_abs": 2.0, "chains": 16, "sign_changes": 3.0,
+           "sign_changes_min": 0.0}
+    calm = {"temperature": 2.5, "tau": 2.0, "tau_abs": 1.0, "chains": 16, "sign_changes": 99.0,
+            "sign_changes_min": 9.0}
+    t = _sweep_table("x_sweep.csv", [row, calm], samples=1000, blocks=20,
+                     sweep="temperature=2.0,2.5")
+    fl = stationary_flags(t)
+    assert fl["sign"][0] and fl["never"][0]
+    notes = stationary_notes([t], ["L=8"])
+    assert len(notes) == 1 and "L=8: 1 of 2 points" in notes[0], notes
+    assert "autocorrelation of x up to 30" in notes[0]
+    assert "fewer than 2 times at 1 point" in notes[0]
+
+
 def _draw(fig):
     fig.canvas.draw()
     return fig.canvas.get_renderer()

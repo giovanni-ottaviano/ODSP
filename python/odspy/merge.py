@@ -306,11 +306,19 @@ def _update_lines(lines: list[str], out: str, replicas: int | None, first: int,
 
 # ------------------------------------------------------------------ per kind
 
+def _lacks_hint(h1: str, h2: str) -> str:
+    """A remedy when one header only lacks columns the other has (an older driver's file)."""
+    a, b = set(h1.split(",")), set(h2.split(","))
+    return (" (one input lacks columns the other has, probably written by an older driver: "
+            "rerun it with the current driver)" if a < b or b < a else "")
+
+
 def _check_headers(files: list[_Csv], names: str) -> None:
     for f in files[1:]:
         if f.header != files[0].header:
+            hint = _lacks_hint(files[0].header, f.header)
             raise InputError(f"cannot merge {names}: {files[0].path} and {f.path} have different "
-                             f"columns ({files[0].header} / {f.header})")
+                             f"columns ({files[0].header} / {f.header}){hint}")
 
 
 def _check_labels(f: _Csv, inp: _Input, names: str) -> None:
@@ -717,7 +725,8 @@ def merge(out: str | Path, inputs: Sequence[str | Path]) -> Outputs:
             if key[1] == "sweep" and key in merged:
                 if value[0] != merged[key][0]:
                     raise InputError(f"cannot merge {names}: the sweep tables have different "
-                                     f"columns ({merged[key][0]} / {value[0]})")
+                                     f"columns ({merged[key][0]} / {value[0]})"
+                                     f"{_lacks_hint(merged[key][0], value[0])}")
                 merged[key] = (value[0], merged[key][1] + value[1])
             else:
                 merged[key] = value

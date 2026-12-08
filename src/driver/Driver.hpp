@@ -284,7 +284,7 @@ void execute(const Options& raw, const std::string& command) {
     // Rows are printed and written in point order as soon as all earlier  points are done.
     std::unique_ptr<CsvWriter> csv;
     std::vector<std::size_t> widths;   // printed width of each column
-    std::vector<std::string> poorly_sampled;
+    std::vector<std::string> poorly_sampled, few_sign_changes;
     std::vector<Row> rows(n);
     std::vector<char> finished(n, 0);
     std::size_t next_to_print = lo;
@@ -335,6 +335,9 @@ void execute(const Options& raw, const std::string& command) {
                     else if (c.first == "chains")
                         chains = c.second;
                 }
+                for (const auto& c : row)   // NaN (x not sign-symmetric) never qualifies
+                    if (c.first == "sign_changes_min" && c.second < 2.0)
+                        few_sign_changes.push_back(point_name(grid[i]));
                 if (chains <= 1.0 && static_cast<double>(p.params.samples) / p.params.blocks < 10.0 * tau)
                     poorly_sampled.push_back(point_name(grid[i]));
             }
@@ -353,6 +356,19 @@ void execute(const Options& raw, const std::string& command) {
     });
     if (p0.task == "stationary")
         std::cout << "\nThe " << error_bar_note(p0.params.chains, p0.params.blocks) << ".\n";
+    if (!few_sign_changes.empty()) {   // sweep points print no per-point NOTE: one line for all
+        std::cout << "\nNOTE: at";
+        if (sweeps.size() == 1) {
+            std::cout << " --" << sweeps[0].key << " =";
+            for (const auto& v : few_sign_changes)
+                std::cout << " " << v;
+        } else {
+            for (std::size_t k = 0; k < few_sign_changes.size(); ++k)
+                std::cout << (k ? "," : "") << " " << few_sign_changes[k];
+        }
+        std::cout << ", x changed sign fewer than 2 times in some chain: the plain mean and N var(x), and their errors,"
+                     " are unreliable there; |mean|, abs_susceptibility and Binder are fine.\n";
+    }
     if (!poorly_sampled.empty()) {
         if (sweeps.size() == 1) {
             std::cout << "\nWARNING: at --" << sweeps[0].key << " =";

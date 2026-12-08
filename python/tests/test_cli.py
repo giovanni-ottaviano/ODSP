@@ -61,8 +61,13 @@ def test_fit_command_timeseries(outputs, tmp_path, capsys):
     code, out, err = run(["fit", outputs["ens"], "--x", "time", "--y", "length", "--range", "2:40",
                           "--out", str(tmp_path)], capsys)
     assert code == 0, err
-    assert "bootstrap over replicas" in out
+    # `length` is ensemble-centred: jackknife over the replica groups of its pairs file
+    assert "delete-a-group jackknife over replica groups" in out
     assert list(tmp_path.glob("*fit*.pdf"))
+    code, out, err = run(["fit", outputs["ens"], "--x", "time", "--y", "rho", "--range", "2:40",
+                          "--out", str(tmp_path)], capsys)
+    assert code == 0, err
+    assert "bootstrap over replicas" in out and "_pairs.csv" not in out
 
 
 def test_fit_consensus_time_censored_median(outputs, tmp_path, capsys):

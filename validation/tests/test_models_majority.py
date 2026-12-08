@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import math
+import os
+import shutil
+import subprocess
+from pathlib import Path
 
 from validation.core import _value
 from validation.models import MODELS
@@ -37,7 +41,60 @@ def test_majority_smoke(tmp_path, odsp_bin):
     assert "early-time corrections" in c["warnings"]
     assert "diagnostic: plain power" in c["warnings"]
     assert "local slopes" in c["warnings"]
-    assert "`length` not used" in c["warnings"] and "per-sample m^2" in c["warnings"]
+    # the driver's `length` of a current output: ensemble-centred, its exponent (jackknife over
+    # the replica groups) next to 1/rho's
+    assert "diagnostic: ensemble-centred `length`" in c["warnings"]
+    assert "per-sample m^2 bias is removed" in c["warnings"]
+    assert "jackknife over" in c["warnings"] and "(1/rho: b = " in c["warnings"]
+    assert "`length` not used" not in c["warnings"]
+
+
+def _per_configuration_copy(prefix: Path, dest: Path) -> Path:
+    """The run as an older driver wrote it: no pairs file, length_mean the mean of the
+    replicas' own lengths (the trajectories)."""
+    import numpy as np
+
+    from odspy import find_outputs
+    dest.mkdir()
+    for f in prefix.parent.glob(prefix.name + "_*"):
+        if not f.name.endswith("_pairs.csv"):
+            shutil.copy(f, dest / f.name)
+    traj = find_outputs(dest / prefix.name).get("trajectories")
+    rep, time = np.asarray(traj["replica"], float), np.asarray(traj["time"], float)
+    order = np.lexsort((time, rep))
+    V = np.asarray(traj["length"], float)[order].reshape(np.unique(rep).size, -1)
+    path = dest / f"{prefix.name}_timeseries.csv"
+    lines = path.read_text().splitlines()
+    head = next(i for i, ln in enumerate(lines) if not ln.startswith("#"))
+    col = lines[head].split(",").index("length_mean")
+    for k, i in enumerate(range(head + 1, len(lines))):
+        cells = lines[i].split(",")
+        cells[col] = repr(float(V[:, k].mean()))
+        lines[i] = ",".join(cells)
+    path.write_text("\n".join(lines) + "\n")
+    return dest / prefix.name
+
+
+def test_majority_length_diagnostic_current_and_older_outputs(tmp_path, odsp_bin):
+    """The `length` diagnostic: ensemble-centred b with its jackknife error for a current output;
+    for an older output without a pairs file, the per-configuration estimator, biased low."""
+    mod = MODELS["majority"]
+    prefix = tmp_path / "run" / "coarsening"
+    prefix.parent.mkdir()
+    subprocess.run([str(odsp_bin), "--model", "majority", "--tie", "random", "--dims", "32x32",
+                    "--init", "bernoulli", "--up", "0.5", "--task", "ensemble", "--replicas", "20",
+                    "--steps", "64", "--log-times", "10", "--observables", "rho,length",
+                    "--save-trajectories", "true", "--seed", "7", "--csv", str(prefix)],
+                   check=True, capture_output=True, env=dict(os.environ, ODSP_MAX_THREADS="4"))
+    new = mod._length_diagnostic(prefix, (4.0, 64.0), 0.5)
+    assert new.startswith("diagnostic: ensemble-centred `length`")
+    assert "per-sample m^2 bias is removed" in new and "jackknife over 20 replica groups" in new
+    assert "(1/rho: b = 0.500)" in new
+    old = mod._length_diagnostic(_per_configuration_copy(prefix, tmp_path / "old"), (4.0, 64.0),
+                                 0.5)
+    assert old.startswith("`length` not used")
+    assert "per-configuration estimator" in old and "per-sample m^2" in old
+    assert "biased low" in old and "(1/rho: b = 0.500)" in old
 
 
 def test_majority_runs_match_the_cited_protocol():

@@ -72,8 +72,9 @@ def test_faded_points_kept():
 
 def test_untrustworthy_label_drawn(outputs):
     out = find_outputs(outputs["ens"])
-    r = fit_timeseries(out.get("timeseries_ensemble"), "length", trajectories=None)
-    fig = plot_fit(r, "t", "length", out.provenance)
+    # rho (`length` would be fitted with the jackknife over the replica groups of its pairs file)
+    r = fit_timeseries(out.get("timeseries_ensemble"), "rho", trajectories=None)
+    fig = plot_fit(r, "t", "rho", out.provenance)
     assert LABEL in texts(fig)
     assert r.chi2 is None and "χ²/dof =" not in joined(fig)
     assert "goodness of fit not assessed" not in joined(fig)

@@ -126,7 +126,8 @@ inline const std::vector<OptionDoc>& task_options() {
         {"bins", "n", "50", "stationary: bins of the histogram of the sampled observable"},
         {"threshold", "x", "", "ensemble: also record when the largest opinion share first reaches x (discrete)"},
         {"tw", "t1,t2,...", "", "run/ensemble: waiting times of the autocorrelation/overlap observables (added to the recording times)"},
-        {"correlation", "true|false", "false", "write the spatial correlation G(r) to prefix_correlation.csv (lattices; ensembles need a time series)"},
+        {"correlation", "true|false", "false", "write the spatial correlation G(r) to prefix_correlation.csv (lattices; ensembles need a time series and write the ensemble-centred G(r); "
+                                               "they hold replicas x times x (r_max + 1) pair sums in memory, x2 for continuous opinions)"},
         {"save-states", "true|false", "false", "write the final opinion of every node to prefix_states.csv (one column per replica or chain; "
                                                "loads back with --init file; ensembles hold N x replicas values in memory)"},
         {"save-trajectories", "true|false", "false", "ensemble: write every replica's time series to prefix_trajectories.csv (needs --every or --log-times)"},
@@ -175,7 +176,11 @@ inline const std::vector<OptionDoc>& observable_docs() {
         {"clusters", "", "", "opinion clusters with >= 1% of the nodes (continuous)"},
         {"largest_cluster", "", "", "share of the largest opinion cluster (continuous)"},
         {"sweeps", "", "", "sweeps done (e.g. as an ensemble's final observable)"},
-        {"length", "", "", "coarsening length: where the spatial correlation G(r) drops to 1/2 (lattices)"},
+        {"length", "", "", "coarsening length: where the spatial correlation G(r) drops to 1/2 (lattices). Ensemble "
+                           "time series: G(r) of the ensemble (pair agreement and shares averaged over replicas, "
+                           "then centred; group-jackknife errors). One configuration (run, final values): G(r) "
+                           "centred on its own shares, biased low once domains are a sizable fraction of the system. In a time series the "
+                           "ensemble holds replicas x times x (r_max + 1) pair sums in memory (x2 for continuous)"},
         {"autocorrelation", "", "", "two-time C(t, t_w): (1/N) sum s_i(t) s_i(t_w) for +/-1, Pearson for continuous; one column per --tw (time series)"},
         {"overlap", "", "", "fraction of nodes with the same opinion as at t_w; one column per --tw (time series, discrete)"},
         {"persistence", "", "", "fraction of nodes that never changed opinion"},

@@ -18,8 +18,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from odspy import InputError
-from odspy.io import SUFFIXES
-from odspy.merge import merge
+from odspy.merge import FILE_KINDS, merge
 
 from .core import Job, Run, _without, merged_prefix, split
 
@@ -170,7 +169,8 @@ def _remove_merged(out: Path) -> None:
     if not out.parent.is_dir():
         return
     stem = out.name + "_"
-    kinds = {f"{s}.csv" for s in SUFFIXES} | {"config.txt", "merge_report.txt"}
+    # every kind merge writes (odspy's outputs and the pair sums)
+    kinds = {f"{s}.csv" for s in FILE_KINDS} | {"config.txt", "merge_report.txt"}
     for f in out.parent.iterdir():
         rest = f.name[len(stem):]
         if f.name.startswith(stem) and (rest in kinds or (

@@ -39,19 +39,26 @@ t in [100, L^2/32] sweeps was fixed before the full run, after a reviewer's pilo
 showed the bias of the `length` estimator (FIT_RULE). Errors: bootstrap over whole replicas
 (odspy.coarsening_fit with the trajectories). Diagnostics in the warnings: the plain power fit
 over the same window, the plain local slopes of half-decade windows, and the exponent of the
-driver's `length` (where G(r) first drops to 1/2), which is not used because G subtracts each
-sample's m^2, biasing the length low as domains grow (first small run: b = 0.459 +- 0.008).
+driver's `length` (where G(r) first drops to 1/2) next to that of 1/rho. In an ensemble time
+series of the current driver `length` is ensemble-centred (pair statistics averaged over the
+replicas before centring, so the per-sample m^2 bias is removed), its exponent with jackknife
+errors over the replica groups of the pairs file. Outputs of the older driver (no pairs file,
+as in the campaign's first runs) hold the per-configuration estimator, whose G subtracts each
+sample's own m^2, biasing the length low as domains grow (first small run: b = 0.459 +- 0.008);
+the diagnostic says which one it reports. The check itself stays on 1/rho (ruling R19).
 """
 
 from __future__ import annotations
 
 import math
+import re
 from pathlib import Path
 
 import numpy as np
 
 from odspy import coarsening_fit, find_outputs
 from odspy.io import Table
+from odspy.trajectories import JACKKNIFE, PER_CONFIGURATION
 from odspy.plots.style import color, finish, new_fig
 
 from validation.analysis import exponent_check, plot_exponent, save_figure
@@ -223,6 +230,28 @@ def _local_slopes(prefix: Path, t: np.ndarray, lo: float, hi: float, observable:
     return out
 
 
+def _length_diagnostic(prefix: Path, window: tuple[float, float], b_rho: float) -> str:
+    """The exponent of the driver's `length` (plain power fit over `window`) next to b_rho, the
+    plain power fit of 1/rho, saying which estimator `length` is."""
+    rl = coarsening_fit(prefix, "length", model="power", xrange=window)
+    b = f"b = {rl.params['b']:.3f} ± {rl.errors['b']:.2g}"
+    rho = f"(1/rho: b = {b_rho:.3f})"
+    if rl.method == JACKKNIFE:
+        m = re.search(r"g = (\d+) replica groups", " ".join(rl.notes))
+        groups = m.group(1) if m else "the"
+        return (f"diagnostic: ensemble-centred `length` (where G(r) first drops to 1/2; the "
+                f"ensemble time series averages the pair statistics over the replicas before "
+                f"centring, so the per-sample m^2 bias is removed): plain power fit over the same "
+                f"window {b} (jackknife over {groups} replica groups) {rho}")
+    if PER_CONFIGURATION in rl.warnings:
+        return (f"`length` not used: no pairs file (an output of the older driver), so `length` "
+                f"is the per-configuration estimator, whose G(r) subtracts each sample's "
+                f"per-sample m^2 and is biased low as domains grow; over the same window its "
+                f"plain power fit gives {b} {rho}")
+    return (f"diagnostic: `length` over the same window, plain power fit {b} {rho}; "
+            + "; ".join(rl.warnings))
+
+
 def _coarsening(scale: str, data: Path, figures: Path) -> Check:
     L, R, _, _ = SCALE[scale]["coarsening"]
     prefix = data / "coarsening"
@@ -251,11 +280,7 @@ def _coarsening(scale: str, data: Path, figures: Path) -> Check:
         warns.append("diagnostic: plain local slopes of l = 1/rho over half-decade windows "
                      "(drift): " + ", ".join(local))
     if "length_mean" in ts.columns:
-        rl = coarsening_fit(prefix, "length", model="power", xrange=window)
-        warns.append(f"`length` not used: G(r) subtracts each sample's per-sample m^2, which biases "
-                     f"the length low as domains grow; over the same window its plain power fit "
-                     f"gives b = {rl.params['b']:.3f} ± {rl.errors['b']:.2g} (1/rho: "
-                     f"{rp.params['b']:.3f})")
+        warns.append(_length_diagnostic(prefix, window, rp.params["b"]))
     warns.append("the estimator 1/rho and the fit form were fixed after the reviewer's pilot "
                  "showed the `length` bias, before the full run (ruling R19)")
     name = "majority.coarsening"

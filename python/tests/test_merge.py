@@ -108,6 +108,267 @@ def test_merge_correlation_ensemble(odsp_bin, tmp_path):
         assert b[name] == pytest.approx(a[name], rel=1e-12), name
 
 
+# ------------------------------------------------------------------ ensemble-centred length (pairs)
+
+# The driver's majority coarsening ensemble (tests/test_ensemble_length.cpp), with --correlation:
+# 40 replicas fill the 20 replica groups twice, and the blocks 0..12, 13..26, 27..39 split
+# every group across two blocks.
+MAJORITY = ("--model majority --dims 64x64 --init bernoulli --up 0.5 --task ensemble --steps 300 "
+            "--log-times --observables rho,length --correlation true --seed 21")
+# Deffuant on a lattice (continuous sums): replicas 0..8 and 9..22 share groups 0..2, whose
+# pivots differ between the blocks; at t = 200 group 2 runs in the first block only (replica 2
+# runs, replica 22 has stopped), so the second block's running sums are empty placeholders.
+DEFFUANT = ("--model deffuant --epsilon 0.4 --dims 12x12 --task ensemble --steps 400 --log-times 20 "
+            "--observables length --correlation true --seed 5")
+LENGTH_COLUMNS = ("length_mean", "length_err", "length_mean_running")
+
+
+def _pairs_values(path):
+    """{(time, group, stat, index): (sum, sum_running)} of a pairs file."""
+    out = {}
+    lines = [ln for ln in Path(path).read_text().splitlines() if ln and not ln.startswith("#")]
+    assert lines[0] == "time,group,stat,index,sum,sum_running"
+    for ln in lines[1:]:
+        t, g, stat, i, s, sr = ln.split(",")
+        out[(int(t), int(g), stat, int(i))] = (float(s), float(sr))
+    return out
+
+
+def _check_length_merge(full, out, other_columns, other_rel=1e-12):
+    """The merged time series and G(r) of a split run against the unsplit run: the
+    ensemble-centred columns to 1e-9 relative, the other columns as before (`other_rel`)."""
+    a, b = read_table(f"{full}_timeseries.csv"), read_table(f"{out}_timeseries.csv")
+    assert a.names == b.names and len(a) == len(b)
+    assert np.array_equal(a["time"], b["time"])
+    for name in a.names:
+        want, got = np.asarray(a[name], float), np.asarray(b[name], float)
+        if name in LENGTH_COLUMNS:
+            assert got == pytest.approx(want, rel=1e-9, abs=1e-12, nan_ok=True), name
+        else:
+            assert name in other_columns
+            assert got == pytest.approx(want, rel=other_rel, abs=1e-15, nan_ok=True), name
+    a, b = read_table(f"{full}_correlation.csv"), read_table(f"{out}_correlation.csv")
+    assert b.kind == "correlation_ensemble"
+    assert np.array_equal(a["time"], b["time"]) and np.array_equal(a["r"], b["r"])
+    for name in ("G_mean", "G_err"):
+        assert b[name] == pytest.approx(a[name], rel=1e-9, abs=1e-12), name
+    # the merged pairs file holds the unsplit run's group sums
+    pa, pb = _pairs_values(f"{full}_pairs.csv"), _pairs_values(f"{out}_pairs.csv")
+    assert list(pa) == list(pb)
+    for key, (s, sr) in pa.items():
+        assert pb[key] == pytest.approx((s, sr), rel=1e-12, abs=1e-15), key
+
+
+def test_merge_ensemble_length_from_pairs(odsp_bin, tmp_path):
+    full, parts = _blocks(odsp_bin, tmp_path, MAJORITY, [13, 14, 13])
+    # the blocks' lengths cannot be averaged: their replica-weighted mean is not the
+    # ensemble length (this is what the merge must not do)
+    blocks = [read_table(f"{p}_timeseries.csv") for p in parts]
+    pooled = sum(r * np.asarray(t["length_mean"], float) for r, t in zip([13, 14, 13], blocks)) / 40
+    want = np.asarray(read_table(f"{full}_timeseries.csv")["length_mean"], float)
+    assert np.max(np.abs(pooled / want - 1)) > 1e-3
+    out = tmp_path / "merged"
+    merge(out, parts[::-1])
+    # rho_err at t = 0 (variance ~1e-4 of mean^2): the driver's sum-of-squares sd is 2.3e-12
+    # (relative) off the exact value, the merge's pooled deviations 1.8e-13 (checked with exact
+    # fractions against the 40 trajectories), so the other columns agree to 1e-11 here
+    rho = {"time", "running_fraction", "survival", "rho_mean", "rho_err", "rho_mean_running"}
+    _check_length_merge(full, out, rho, other_rel=1e-11)
+    # a merged run merges again (into another prefix) to the same numbers
+    merge(tmp_path / "again", [out])
+    _check_length_merge(full, tmp_path / "again", rho, other_rel=1e-11)
+
+
+def test_merge_continuous_length_from_pairs(odsp_bin, tmp_path):
+    full, parts = _blocks(odsp_bin, tmp_path, DEFFUANT, [9, 14])
+    stats = {k[2] for k in _pairs_values(f"{full}_pairs.csv")}
+    assert stats == {"count", "pivot", "dmean", "dmean_sq", "var", "cov", "edge", "dmean_edge"}
+    p0, p1 = _pairs_values(f"{parts[0]}_pairs.csv"), _pairs_values(f"{parts[1]}_pairs.csv")
+    assert p0[(200, 2, "count", 0)] == (1, 1) and p1[(200, 2, "count", 0)] == (1, 0)
+    assert p0[(0, 0, "pivot", 0)][0] != p1[(0, 0, "pivot", 0)][0]
+    out = tmp_path / "merged"
+    merge(out, parts)
+    _check_length_merge(full, out, {"time", "running_fraction", "survival"})
+    ts = read_table(f"{out}_timeseries.csv")
+    assert math.isnan(float(ts["length_mean_running"][-1]))   # every replica absorbed
+
+
+def test_merge_length_after_absorption(odsp_bin, tmp_path):
+    """Voter to absorption: late times with no running replica in a block (NaN running length,
+    G = 1 at the whole ensemble's consensus) merge to the unsplit run."""
+    base = ("--model voter --dims 8x8 --task ensemble --steps 400 --log-times 6 "
+            "--observables rho,length --correlation true --seed 4")
+    full, parts = _blocks(odsp_bin, tmp_path, base, [3, 22])
+    out = tmp_path / "merged"
+    merge(out, parts)
+    _check_length_merge(full, out, {"time", "running_fraction", "survival", "rho_mean", "rho_err",
+                                    "rho_mean_running"})
+
+
+def test_merge_block_split_sweep_with_length_series(odsp_bin, tmp_path):
+    base = ("--model voter --task ensemble --sweep dims=6x6,8x8 --steps 60 --log-times 4 "
+            "--observables rho,length --correlation true --seed 3")
+    full, parts = _blocks(odsp_bin, tmp_path, base, [9, 12])
+    out = tmp_path / "merged"
+    merge(out, parts)
+    for i in (0, 1):
+        _check_length_merge(f"{full}_point{i}", f"{out}_point{i}",
+                            {"time", "running_fraction", "survival", "rho_mean", "rho_err",
+                             "rho_mean_running"})
+
+
+@pytest.mark.parametrize("which", ["one", "all"])
+def test_merge_refuses_length_series_without_pairs(odsp_bin, tmp_path, which):
+    _, parts = _blocks(odsp_bin, tmp_path, VOTER, [4, 6])
+    gone = parts[1:] if which == "one" else parts
+    for p in gone:
+        Path(f"{p}_pairs.csv").unlink()
+    with pytest.raises(InputError) as err:
+        merge(tmp_path / "merged", parts)
+    msg = str(err.value)
+    assert f"{gone[0]}_pairs.csv" in msg and "length" in msg
+    assert parts[0] in msg and parts[1] in msg
+    assert "replica blocks of an ensemble time series" in msg
+    assert "rerun those blocks with the current driver" in msg
+    assert not list(tmp_path.glob("merged_*"))
+
+
+def test_merge_single_block_without_pairs_keeps_its_rows(odsp_bin, tmp_path):
+    """An older whole run (one block, no pairs file): nothing to add up, so its time series and
+    G(r) rows are taken as written (as pooling one block did)."""
+    one = _run(odsp_bin, tmp_path / "one", VOTER + " --correlation true --replicas 10")
+    Path(f"{one}_pairs.csv").unlink()
+    out = tmp_path / "merged"
+    merge(out, [one])
+    for kind in ("timeseries", "correlation", "replicas", "trajectories"):
+        _same_body(one, out, kind)
+    assert not Path(f"{out}_pairs.csv").exists()
+
+
+def test_merge_points_without_pairs_keep_their_rows(odsp_bin, tmp_path):
+    """An older sweep split only by --sweep-point: one block per point, no pairs files."""
+    base = ("--model voter --task ensemble --sweep dims=6x6,8x8 --steps 60 --log-times 4 "
+            "--observables rho,length --correlation true --replicas 6 --seed 3")
+    full, jobs = _points(odsp_bin, tmp_path, base, 2)
+    for j in jobs:
+        for f in Path(j).parent.glob(Path(j).name + "_*pairs.csv"):
+            f.unlink()
+    out = tmp_path / "merged"
+    merge(out, jobs)
+    for i in (0, 1):
+        for kind in ("timeseries", "correlation", "replicas"):
+            _same_body(f"{full}_point{i}", f"{out}_point{i}", kind)
+        assert not Path(f"{out}_point{i}_pairs.csv").exists()
+
+
+def test_merge_refuses_correlation_without_pairs(odsp_bin, tmp_path):
+    base = ("--model voter --dims 12x12 --task ensemble --steps 100 --log-times 4 --correlation true "
+            "--seed 2")
+    _, parts = _blocks(odsp_bin, tmp_path, base, [3, 5])
+    Path(f"{parts[0]}_pairs.csv").unlink()
+    with pytest.raises(InputError, match="pairs.csv") as err:
+        merge(tmp_path / "merged", parts)
+    assert "G(r)" in str(err.value)
+    assert "rerun those blocks with the current driver" in str(err.value)
+    assert not list(tmp_path.glob("merged_*"))
+
+
+# ------------------------------------------------------------------ the estimator (odspy.pairs)
+
+@pytest.mark.parametrize("args", [MAJORITY + " --replicas 40", DEFFUANT + " --replicas 23"])
+def test_pairs_estimator_reproduces_the_driver(odsp_bin, tmp_path, args):
+    """odspy.pairs rebuilds the driver's length columns and G(r) curves from its pairs file."""
+    from odspy.pairs import group_estimate, read_pairs, running_length
+    prefix = _run(odsp_bin, tmp_path / "run", args)
+    sums = read_pairs(f"{prefix}_pairs.csv")
+    ts = read_table(f"{prefix}_timeseries.csv")
+    cv = read_table(f"{prefix}_correlation.csv")
+    assert list(sums) == [int(t) for t in ts["time"]]
+    for k, t in enumerate(sums):
+        est = group_estimate({g: s[0] for g, s in sums[t].items()})
+        run = running_length({g: s[1] for g, s in sums[t].items()})
+        assert est.length == pytest.approx(float(ts["length_mean"][k]), rel=1e-12)
+        assert est.length_err == pytest.approx(float(ts["length_err"][k]), rel=1e-12, abs=1e-15)
+        assert run == pytest.approx(float(ts["length_mean_running"][k]), rel=1e-12, nan_ok=True)
+        rows = np.asarray(cv["time"], float) == t
+        assert np.asarray(est.G) == pytest.approx(np.asarray(cv["G_mean"], float)[rows], rel=1e-12)
+        assert np.asarray(est.G_err) == pytest.approx(np.asarray(cv["G_err"], float)[rows], rel=1e-12,
+                                                      abs=1e-15)
+
+
+def _continuous(count, pivot, means, var, cov, edge):
+    """Continuous EnsembleSums of configurations with the given means (one per replica), the
+    deviation sums kept about `pivot`, and the given field sums."""
+    from odspy.pairs import EnsembleSums
+    d = [m - pivot for m in means]
+    return EnsembleSums(count=count, continuous=True, pivot=pivot, dmean=sum(d),
+                        dmean_sq=sum(x * x for x in d), var=var, cov=np.array(cov, float),
+                        edge=np.array(edge, float),
+                        dmean_edge=np.array([sum(x for x in d) * e / count for e in edge], float))
+
+
+def test_ensemble_sums_rereference_continuous_pivots():
+    """+= re-references the other accumulator's deviation sums to this pivot (the formulas of
+    Correlations.hpp), and an empty accumulator contributes nothing / takes the other's pivot."""
+    from odspy.pairs import EnsembleSums, ensemble_correlation
+    a = _continuous(2, 10.0, [10.0, 10.5], 0.4, [0.4, 0.1, 0.05], [0.0, 0.02, 0.01])
+    b = _continuous(3, 7.0, [7.0, 9.0, 11.5], 0.9, [0.9, 0.3, 0.1], [0.0, -0.01, 0.03])
+    ab = EnsembleSums()
+    ab += a
+    ab += b
+    delta = b.pivot - a.pivot
+    assert ab.count == 5 and ab.pivot == a.pivot
+    assert ab.dmean == pytest.approx(a.dmean + b.dmean + 3 * delta)
+    assert ab.dmean_sq == pytest.approx(a.dmean_sq + b.dmean_sq + 2 * delta * b.dmean + 3 * delta ** 2)
+    assert ab.dmean_edge == pytest.approx(a.dmean_edge + b.dmean_edge + delta * b.edge)
+    assert ab.var == a.var + b.var and ab.cov == pytest.approx(a.cov + b.cov)
+    # the deviations about one pivot: (10, 10.5, 7, 9, 11.5) - 10
+    d = np.array([0.0, 0.5, -3.0, -1.0, 1.5])
+    assert ab.dmean == pytest.approx(d.sum()) and ab.dmean_sq == pytest.approx((d * d).sum())
+    # the order of the merge changes the pivot, not the estimate
+    ba = EnsembleSums()
+    ba += b
+    ba += a
+    assert ba.pivot == b.pivot
+    assert ensemble_correlation(ba) == pytest.approx(ensemble_correlation(ab), rel=1e-12)
+    # empty accumulators: placeholders (count 0, any pivot) contribute nothing
+    empty = EnsembleSums(count=0, continuous=False, pivot=0.0)
+    left = EnsembleSums()
+    left += empty
+    left += b
+    assert left.pivot == b.pivot and left.count == 3 and left.dmean == b.dmean
+    right = EnsembleSums()
+    right += b
+    right += empty
+    assert right.pivot == b.pivot and right.count == 3 and right.dmean_sq == b.dmean_sq
+    # discrete and continuous sums do not mix
+    disc = EnsembleSums(count=1, same=np.array([1.0, 0.5]), shares={1: 0.5, -1: 0.5})
+    with pytest.raises(ValueError, match="mix"):
+        disc += b
+
+
+def test_ensemble_correlation_consensus_and_coarsening_length():
+    from odspy.pairs import EnsembleSums, coarsening_length, ensemble_correlation, group_estimate
+    # the whole ensemble in consensus on one label: G = 1, length = r_max, no NaN
+    cons = EnsembleSums(count=2, same=np.array([2.0, 2.0, 2.0, 2.0]), shares={1: 2.0})
+    assert list(ensemble_correlation(cons)) == [1.0, 1.0, 1.0, 1.0]
+    est = group_estimate({0: cons, 5: EnsembleSums(count=1, same=np.ones(4), shares={1: 1.0})})
+    assert est.length == 3.0 and est.length_err == 0.0 and list(est.G_err) == [0.0] * 4
+    # replicas absorbed at different labels: the ensemble shares stay mixed, G finite
+    mixed = group_estimate({0: EnsembleSums(count=1, same=np.ones(4), shares={1: 1.0}),
+                            1: EnsembleSums(count=1, same=np.ones(4), shares={-1: 1.0})})
+    assert list(mixed.G) == [1.0, 1.0, 1.0, 1.0] and mixed.length == 3.0
+    # (P_same - p2) / (1 - p2) with p2 = 0.5: the interpolated half-crossing
+    s = EnsembleSums(count=1, same=np.array([1.0, 0.8, 0.7, 0.6]), shares={1: 0.5, -1: 0.5})
+    G = ensemble_correlation(s)
+    assert G == pytest.approx([1.0, 0.6, 0.4, 0.2])
+    assert coarsening_length(G) == pytest.approx(1.5)
+    assert coarsening_length(np.array([1.0, 0.9])) == 1.0 and coarsening_length(np.array([])) == 0.0
+    # no non-empty group: NaN length
+    assert math.isnan(group_estimate({}).length)
+    assert math.isnan(group_estimate({3: EnsembleSums()}).length)
+
+
 SWEEPS = {
     "voter": ("--model voter --task ensemble --sweep dims=6x6,8x8 --replicas 21 --steps 60 "
               "--threshold 0.9 --observables rho,length --seed 3"),

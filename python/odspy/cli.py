@@ -23,6 +23,7 @@ from .helpers import (FIRST_PASSAGE_NOTE, consensus_time_vs_size, stationary_cav
                       summarise_replicas, summarise_samples)
 from .io import Outputs, find_outputs
 from .merge import merge
+from .pairs import ENSEMBLE_CENTRED, pairs_path
 from .plots import iter_figures, plot_collapse, plot_crossings, plot_fit, save
 from .report import (CORRELATED_PAIRS, Report, collapse_lines, crossing_lines, fit_summary,
                      recovered, write)
@@ -273,7 +274,11 @@ def cmd_fit(args) -> tuple[Report, str]:
         obs = args.y[:-len("_mean")] if args.y.endswith("_mean") else args.y
         _need(ts, f"{obs}_mean")
         traj = first.get("trajectories")
-        rep.files("Files read", [t.path for t in (ts, traj) if t is not None])
+        # an ensemble-centred observable (`length`) is fitted with the jackknife over the
+        # replica groups of the pairs file when there is one (fit_timeseries finds it)
+        pairs = pairs_path(ts.path) if obs in ENSEMBLE_CENTRED else None
+        rep.files("Files read", [t.path for t in (ts, traj) if t is not None]
+                  + ([pairs] if pairs is not None and pairs.is_file() else []))
         r = fit_timeseries(ts, obs, model=args.model, xrange=xrange, trajectories=traj,
                            n_boot=args.boot)
         name = f"{stem}_fit_{_safe(obs)}"

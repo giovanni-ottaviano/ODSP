@@ -857,3 +857,23 @@ def test_one_sided_fit_rows_r16c():
     two = exponent_check(r, r.params["b"], model="m", check="m.two", quantity="q", source="s",
                          sizes="", statistics="")
     assert two.flagged and two.fit_flagged and two.p == pytest.approx(1.0)
+
+
+def test_remove_merged_removes_every_kind_merge_writes(tmp_path):
+    """A failed merge leaves no merged output of the run behind, pair sums included (every
+    kind odspy.merge writes, odspy.merge.FILE_KINDS), and nothing of another prefix."""
+    from odspy.merge import FILE_KINDS
+
+    from validation.runner import _remove_merged
+    out = tmp_path / "coarsening"
+    assert "pairs" in FILE_KINDS
+    mine = [tmp_path / f"coarsening_{k}.csv" for k in FILE_KINDS]
+    mine += [tmp_path / f"coarsening_point3_{k}.csv" for k in FILE_KINDS]
+    mine += [tmp_path / "coarsening_config.txt", tmp_path / "coarsening_merge_report.txt"]
+    other = [tmp_path / "coarsening2_pairs.csv", tmp_path / "coarsening_pairs.txt",
+             tmp_path / "stripes_L64_pairs.csv"]
+    for f in mine + other:
+        f.write_text("x\n")
+    _remove_merged(out)
+    assert not [f for f in mine if f.exists()]
+    assert all(f.exists() for f in other)

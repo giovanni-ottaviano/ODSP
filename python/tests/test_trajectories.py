@@ -32,8 +32,9 @@ def ensemble(rng, R, times=TIMES, scale=0.1, noise=0.01):
 
 
 def test_timeseries_without_trajectories_labelled(outputs):
+    # rho (`length` would be fitted with the jackknife over the replica groups of its pairs file)
     out = find_outputs(outputs["ens"])
-    r = fit_timeseries(out.get("timeseries_ensemble"), "length", trajectories=None)
+    r = fit_timeseries(out.get("timeseries_ensemble"), "rho", trajectories=None)
     assert r.p_value is None and r.chi2 is None and r.poor is False
     assert LABEL in r.warnings
     assert r.method == "weighted, correlated points"
@@ -41,8 +42,10 @@ def test_timeseries_without_trajectories_labelled(outputs):
 
 
 def test_timeseries_with_real_trajectories(outputs):
+    # rho: its time-series mean is the mean of the replicas' values (bootstrap over replicas;
+    # `length`, ensemble-centred, takes the jackknife over replica groups instead, below)
     out = find_outputs(outputs["ens"])
-    r = fit_timeseries(out.get("timeseries_ensemble"), "length", xrange=(1, 63),
+    r = fit_timeseries(out.get("timeseries_ensemble"), "rho", xrange=(1, 63),
                        trajectories=out.get("trajectories"), n_boot=200)
     assert r.method == "bootstrap over replicas"
     assert r.used.sum() == 10                       # times 1, 2, 3, 4, 6, 10, ..., 63
@@ -257,3 +260,153 @@ def test_bootstrap_errors_drop_the_plain_fits_unknown_errors_note(monkeypatch):
     r = fit_timeseries(ts, "y", trajectories=tr, n_boot=30)
     assert all(np.isfinite(v) for v in r.errors.values())
     assert not any(F.ERRORS_UNKNOWN in w for w in r.warnings + r.notes)
+
+
+# ------------------------------------------------------------------ ensemble-centred length
+
+JACKKNIFE = "delete-a-group jackknife over replica groups"
+
+
+def _copy_run(prefix, dest, drop_pairs=False, per_config=False):
+    """A copy of the run's files in `dest`; drop_pairs removes its pairs file; per_config
+    rewrites length_mean as the mean of the replicas' own lengths (the trajectories), as the
+    driver wrote it before the ensemble-centred estimator (an older output)."""
+    import shutil
+    src = Path(prefix)
+    dest.mkdir()
+    for f in src.parent.glob(src.name + "_*"):
+        if not (drop_pairs and f.name.endswith("_pairs.csv")):
+            shutil.copy(f, dest / f.name)
+    new = dest / src.name
+    if per_config:
+        out = find_outputs(new)
+        V = _matrix(out.get("trajectories"), "length")
+        path = dest / (src.name + "_timeseries.csv")
+        lines = path.read_text().splitlines()
+        head = next(i for i, ln in enumerate(lines) if not ln.startswith("#"))
+        col = lines[head].split(",").index("length_mean")
+        for k, i in enumerate(range(head + 1, len(lines))):
+            cells = lines[i].split(",")
+            cells[col] = repr(float(V[:, k].mean()))
+            lines[i] = ",".join(cells)
+        path.write_text("\n".join(lines) + "\n")
+    return str(new)
+
+
+def _matrix(traj, name):
+    rep, time = np.asarray(traj["replica"], float), np.asarray(traj["time"], float)
+    order = np.lexsort((time, rep))
+    R = np.unique(rep).size
+    return np.asarray(traj[name], float)[order].reshape(R, -1)
+
+
+def test_length_fit_takes_the_ensemble_length_and_group_jackknife(outputs):
+    """`length` (ensemble-centred): the fitted points are length_mean, not the mean of the
+    replicas' own lengths, and the parameter errors are the delete-a-group jackknife over the
+    replica groups of the pairs file (each leave-one-group-out curve refitted)."""
+    from odspy.helpers import coarsening_fit
+    from odspy.pairs import EnsembleSums, coarsening_length, ensemble_correlation, read_pairs
+    prefix = outputs["ens"]
+    out = find_outputs(prefix)
+    ts, traj = out.get("timeseries_ensemble"), out.get("trajectories")
+    want = np.asarray(ts["length_mean"], float)
+    assert not np.allclose(_matrix(traj, "length").mean(axis=0), want)   # the two differ
+    r = coarsening_fit(prefix, "length", xrange=(2, 100))
+    assert r.method == JACKKNIFE
+    assert np.array_equal(r.y, want)
+    u = r.used
+    assert r.yerr[u] == pytest.approx(np.asarray(ts["length_err"], float)[u], rel=1e-12)
+    assert not any("not trustworthy" in w for w in r.warnings)
+    assert any("pairs.csv" in n and "20 replica groups" in n for n in r.notes)
+    # by hand: leave each group out of the summed pair statistics, refit
+    sums = read_pairs(f"{prefix}_pairs.csv")
+    groups = sorted(sums[next(iter(sums))])
+    assert len(groups) == 20
+
+    def without(t, j):
+        acc = EnsembleSums()
+        for g in sorted(sums[t]):
+            if g != j:
+                acc += sums[t][g][0]
+        return coarsening_length(ensemble_correlation(acc))
+    t = np.asarray(ts["time"], float)
+    b = []
+    for j in groups:
+        yj = np.array([without(int(tt), j) for tt in t])
+        b.append(fit(t[u], yj[u], model="power", unweighted=True).params["b"])
+    b = np.array(b)
+    g = len(groups)
+    err = np.sqrt((g - 1) / g * np.sum((b - b.mean()) ** 2))
+    if r.scaled:            # a misfit beyond the jackknife noise (Hotelling T^2 > E[T^2])
+        err *= np.sqrt(r.chi2 / r.chi2_expected)
+    # (rel 1e-3: the refits here start from their own initial guess, not the base fit's)
+    assert r.errors["b"] == pytest.approx(err, rel=1e-3)
+    assert r.errors["b"] > 0
+    # the base fit: unweighted, to length_mean
+    assert r.params["b"] == pytest.approx(fit(t[u], want[u], model="power",
+                                              unweighted=True).params["b"], rel=1e-6)
+
+
+def test_length_fit_through_the_cli_reads_the_pairs_file(outputs, tmp_path, capsys):
+    from odspy import cli
+    code = cli.main(["fit", outputs["ens"], "--x", "time", "--y", "length", "--range", "2:40",
+                     "--out", str(tmp_path)])
+    out = capsys.readouterr().out
+    assert code == 0
+    assert JACKKNIFE in out and "_pairs.csv" in out
+
+
+def test_length_fit_of_an_older_output_is_labelled_per_configuration(outputs, tmp_path):
+    """No pairs file (an older driver: length_mean is the mean of the replicas' own lengths):
+    the bootstrap over replicas as before, labelled as the per-configuration estimator."""
+    from odspy.helpers import coarsening_fit
+    old = _copy_run(outputs["ens"], tmp_path / "old", drop_pairs=True, per_config=True)
+    r = coarsening_fit(old, "length", xrange=(2, 100))
+    assert r.method == "bootstrap over replicas"
+    label = [w for w in r.warnings if "per-configuration estimator" in w]
+    assert len(label) == 1 and "pairs.csv" in label[0]
+    # unchanged apart from the label: the same fit of the same numbers under another name
+    out = find_outputs(old)
+    ts, traj = out.get("timeseries_ensemble"), out.get("trajectories")
+    cols = {"time": ts["time"], "y_mean": ts["length_mean"], "y_err": ts["length_err"]}
+    ren = Table(Path("ren_timeseries.csv"), ts.kind, ts.provenance, cols, list(cols))
+    tcols = {"replica": traj["replica"], "time": traj["time"], "y": traj["length"]}
+    rtr = Table(Path("ren_trajectories.csv"), traj.kind, traj.provenance, tcols, list(tcols))
+    same = fit_timeseries(ren, "y", xrange=(2, 100), trajectories=rtr)
+    assert r.params == same.params and r.errors == same.errors
+    assert r.p_value == same.p_value and np.array_equal(r.yerr, same.yerr)
+    assert [w for w in r.warnings if w not in label] == same.warnings
+
+
+def test_length_fit_without_its_pairs_file_does_not_bootstrap_other_values(outputs, tmp_path):
+    """A current output whose pairs file is gone: the trajectories hold the replicas' own
+    lengths, which do not average to length_mean, so no bootstrap from them (the guard)."""
+    from odspy.helpers import coarsening_fit
+    gone = _copy_run(outputs["ens"], tmp_path / "gone", drop_pairs=True)
+    r = coarsening_fit(gone, "length", xrange=(2, 100))
+    assert r.method != "bootstrap over replicas"
+    assert LABEL in r.warnings
+    assert any("do not reproduce length_mean" in w for w in r.warnings)
+    assert not any("per-configuration estimator" in w for w in r.warnings)
+    want = np.asarray(find_outputs(gone).get("timeseries_ensemble")["length_mean"], float)
+    assert np.array_equal(r.y, want)
+
+
+def test_trajectories_that_do_not_reproduce_the_mean_are_not_bootstrapped():
+    rng = np.random.default_rng(30)
+    V = ensemble(rng, 30)
+    ts, tr = tables(V)
+    # equal to rounding: the bootstrap as before
+    near = dict(ts.columns, y_mean=ts["y_mean"] * (1 + 1e-13))
+    r = fit_timeseries(Table(ts.path, ts.kind, ts.provenance, near, ts.names), "y",
+                       trajectories=tr, n_boot=50)
+    assert r.method == "bootstrap over replicas"
+    off = dict(ts.columns, y_mean=ts["y_mean"] * 1.01)
+    t_off = Table(ts.path, ts.kind, ts.provenance, off, ts.names)
+    r = fit_timeseries(t_off, "y", trajectories=tr, n_boot=50)
+    assert r.method != "bootstrap over replicas"
+    assert LABEL in r.warnings
+    assert any("do not reproduce y_mean" in w for w in r.warnings)
+    assert np.array_equal(r.y, off["y_mean"])
+    plain = fit_timeseries(t_off, "y")
+    assert r.params == plain.params

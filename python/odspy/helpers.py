@@ -243,7 +243,10 @@ def consensus_time_vs_size(sources, size="auto", censored="exclude", model="powe
 def coarsening_fit(prefix, observable, model="power", xrange=None, transform=None) -> FitResult:
     """Fit an ensemble time series (e.g. rho ~ t^-a), using `_trajectories.csv`
     for bootstrap errors when it exists; otherwise the result is labelled
-    "errors not trustworthy: correlated points"."""
+    "errors not trustworthy: correlated points". The ensemble-centred `length` is fitted
+    at its `length_mean` points with jackknife errors over the replica groups of
+    `_pairs.csv` (labelled as the per-configuration estimator for an older output without
+    one); see fit_timeseries."""
     out = find_outputs(prefix)
     ts = out.get("timeseries_ensemble")
     if ts is None:

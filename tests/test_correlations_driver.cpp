@@ -80,7 +80,11 @@ TEST_CASE(coarsening_length_grows_in_the_voter_model) {
                      "--log-times", "--observables", "length", "--seed", "3", "--threads", "4", "--csv", tmp.stem}) == 0);
     const auto ts = read_csv(tmp.stem + "_timeseries.csv");
     CHECK(ts.at("length_mean").front() < 1.0);           // random start: correlated over less than a site
-    CHECK(ts.at("length_mean").back() > 3.0);            // domains have grown
+    // Domains have grown. (The ensemble-centred length is 2.55 here; the old mean of per-replica
+    // lengths, 3.4, owed 2 of it to one replica in consensus counted at r_max = 16.) Over the
+    // replicas still coarsening it grows from 0.49 to 1.94.
+    CHECK(ts.at("length_mean").back() > 2.0);
+    CHECK(ts.at("length_mean_running").back() > 3.0 * ts.at("length_mean_running").front());
     CHECK(run_quiet({"--model", "voter", "--graph", "complete", "--n", "50", "--observables", "length"}) == 2);
 }
 
@@ -170,4 +174,5 @@ TEST_CASE(ensemble_correlation_independent_of_threads) {
                          t == &a ? "1" : "4", "--csv", t->stem}) == 0);
     CHECK(read_without_comments(a.stem + "_correlation.csv") == read_without_comments(b.stem + "_correlation.csv"));
     CHECK(read_without_comments(a.stem + "_timeseries.csv") == read_without_comments(b.stem + "_timeseries.csv"));
+    CHECK(read_without_comments(a.stem + "_pairs.csv") == read_without_comments(b.stem + "_pairs.csv"));
 }

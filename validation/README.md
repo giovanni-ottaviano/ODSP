@@ -94,6 +94,22 @@ configuration and the `# command:` line give the total `--replicas`, no `--sweep
 `# merged by odspy from:` line lists the parts. A merge is redone only when a job finished after
 it (or with `--force`); a failed merge leaves no merged outputs behind.
 
+**Majority coarsening after the ensemble-centred `length`.** The only campaign run with
+`length` in a time series is `majority/coarsening`. Its parts written before the
+ensemble-centred `length` (the small run locally, the full run on the cluster) have no
+`_pairs.csv`, so a re-merge of their blocks (small: 10 × 6 replicas; full: 8 × 25 replicas
+on 512²) is refused, while their `.done` markers keep the jobs "done" (the binary is not part
+of the job key), so `run` and `slurm` do not rerun them by themselves. The merged outputs
+already there stay valid and analyse as before: the check (1/rho, ruling R19) is unchanged,
+and the `length` diagnostic is labelled as the older per-configuration estimator. A rerun
+matters only for the ensemble-centred `length` diagnostic. To rerun: delete
+`results/<scale>/majority/parts/coarsening/*.done`, then rerun all the coarsening blocks with
+one driver build (`run --scale small --models majority` locally; `slurm --scale full
+--models majority` on the cluster, as in [On a SLURM cluster](#on-a-slurm-cluster), then
+`merge` and `analyse`). Do **not** use `--force --models majority`: it reruns every
+majority job, the expensive stripes runs included. (The smoke run is one block, which
+merges without a pairs file.)
+
 `analyse` calls each model's analysis only when all its runs are merged and up to date;
 otherwise the model is skipped and `log.txt` names the runs it waits for. A model whose
 analysis raises is reported (with the traceback) and the others still go into the table.

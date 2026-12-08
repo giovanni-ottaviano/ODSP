@@ -295,6 +295,102 @@ void task_run(const TaskParams& t, const Setup<T>& s, unsigned seed, const std::
 
 // ------------------------------------------------------------------ ensemble
 
+// Ensemble-centred coarsening length and G(r) (corr::EnsembleSums) in ensemble
+// time series. Errors come from a delete-a-group jackknife over replica groups:
+// replica i (global index, --first-replica offset included) belongs to group
+// i mod kReplicaGroups, so with fewer replicas than that every replica is its
+// own group, and the blocks of a split run fill the same groups as the whole
+// run. The per-(time, group) sums go to prefix_pairs.csv (write_pair_sums), from
+// which odspy merge rebuilds the estimates of a split run.
+constexpr long long kReplicaGroups = 20;
+
+struct GroupEstimate {
+    std::vector<double> G, G_err;   // r = 0..r_max
+    double length = std::nan(""), length_err = std::nan("");
+};
+
+// The estimate from the sums of every group (empty groups are ignored): the
+// totals are summed over the groups in increasing order (as odspy merge does),
+// and the errors are sqrt((g-1)/g sum_j (x_-j - mean_j x_-j)^2) over the g
+// non-empty groups, x_-j the estimate without group j (0 for a single group).
+inline GroupEstimate group_estimate(const std::vector<corr::EnsembleSums>& groups) {
+    GroupEstimate e;
+    std::vector<std::size_t> used;
+    corr::EnsembleSums all;
+    for (std::size_t j = 0; j < groups.size(); ++j)
+        if (groups[j].count > 0) {
+            all += groups[j];
+            used.push_back(j);
+        }
+    if (used.empty()) return e;
+    e.G = corr::ensemble_correlation(all);
+    e.length = corr::coarsening_length(e.G);
+    e.G_err.assign(e.G.size(), 0.0);
+    e.length_err = 0.0;
+    if (used.size() < 2) return e;
+    // Leave-one-group-out estimates (no subtraction for the sums: O(g^2) additions, g <= 20).
+    std::vector<std::vector<double>> G_out;
+    std::vector<double> L_out;
+    for (std::size_t j : used) {
+        corr::EnsembleSums rest;
+        for (std::size_t i : used)
+            if (i != j) rest += groups[i];
+        G_out.push_back(corr::ensemble_correlation(rest));
+        L_out.push_back(corr::coarsening_length(G_out.back()));
+    }
+    const double g = static_cast<double>(used.size());
+    auto jackknife = [g](const std::vector<double>& x) {
+        double mean = 0.0, ss = 0.0;
+        for (double v : x) mean += v;
+        mean /= g;
+        for (double v : x) ss += (v - mean) * (v - mean);
+        return std::sqrt((g - 1.0) / g * ss);
+    };
+    e.length_err = jackknife(L_out);
+    std::vector<double> column(used.size());
+    for (std::size_t r = 0; r < e.G.size(); ++r) {
+        for (std::size_t j = 0; j < used.size(); ++j) column[j] = G_out[j][r];
+        e.G_err[r] = jackknife(column);
+    }
+    return e;
+}
+
+// One time's block of prefix_pairs.csv (columns time,group,stat,index,sum,sum_running):
+// for every non-empty group, in increasing group order, the fields of its sums
+// over all its replicas (sum) and over those still running (sum_running; 0 for
+// a field the running sums lack, pivot included when none is running). Rows,
+// with index = r for per-distance fields, the label for shares, 0 otherwise:
+//   count 0; then discrete: same r (r = 0..r_max), share label (labels ascending);
+//   continuous: pivot 0, dmean 0, dmean_sq 0, var 0, cov r, edge r, dmean_edge r.
+// Values are written exactly (shortest round-trip form, see CsvWriter).
+inline void write_pair_sums(CsvWriter& out, long long time, const std::vector<corr::EnsembleSums>& all,
+                            const std::vector<corr::EnsembleSums>& running) {
+    if (!out.enabled()) return;
+    auto at = [](const std::vector<double>& v, std::size_t i) { return i < v.size() ? v[i] : 0.0; };
+    for (std::size_t j = 0; j < all.size(); ++j) {
+        const corr::EnsembleSums &a = all[j], &b = running[j];
+        if (a.count == 0) continue;
+        const long long group = static_cast<long long>(j);
+        out.row(time, group, "count", 0, a.count, b.count);
+        if (a.continuous) {
+            out.row(time, group, "pivot", 0, a.pivot, b.pivot);
+            out.row(time, group, "dmean", 0, a.dmean, b.dmean);
+            out.row(time, group, "dmean_sq", 0, a.dmean_sq, b.dmean_sq);
+            out.row(time, group, "var", 0, a.var, b.var);
+            for (std::size_t r = 0; r < a.cov.size(); ++r) out.row(time, group, "cov", r, a.cov[r], at(b.cov, r));
+            for (std::size_t r = 0; r < a.edge.size(); ++r) out.row(time, group, "edge", r, a.edge[r], at(b.edge, r));
+            for (std::size_t r = 0; r < a.dmean_edge.size(); ++r)
+                out.row(time, group, "dmean_edge", r, a.dmean_edge[r], at(b.dmean_edge, r));
+        } else {
+            for (std::size_t r = 0; r < a.same.size(); ++r) out.row(time, group, "same", r, a.same[r], at(b.same, r));
+            for (const auto& kv : a.shares) {
+                const auto it = b.shares.find(kv.first);
+                out.row(time, group, "share", kv.first, kv.second, it == b.shares.end() ? 0.0 : it->second);
+            }
+        }
+    }
+}
+
 template <typename T>
 Row task_ensemble(const TaskParams& t, const Setup<T>& s, unsigned seed, int threads, const std::string& prefix,
                   bool verbose) {
@@ -344,10 +440,24 @@ Row task_ensemble(const TaskParams& t, const Setup<T>& s, unsigned seed, int thr
     auto slot = [&series_values, K, O](std::size_t r, std::size_t k, std::size_t o) -> double& {
         return series_values[(r * K + k) * O + o];
     };
-    // G(r) per replica and recording time, when --correlation is given.
-    std::vector<std::vector<double>> curves(t.correlation ? R * K : 0);
-    auto curve_of = [](const Model<T>& m) {
-        return corr::spatial_correlation(static_cast<const RegularLattice<T>&>(m.get_graph()));
+    // With `length` in the time series or --correlation: every replica's pair
+    // statistics at every recording time, summed per (time, group) after the run
+    // for the ensemble-centred G(r) (stored rather than summed on the fly, so the
+    // sums do not depend on the order in which threads finish). The replica's own
+    // per-configuration length (trajectories) comes from the same statistics.
+    const std::size_t length_o =
+        static_cast<std::size_t>(std::find(t.observables.begin(), t.observables.end(), "length") - t.observables.begin());
+    const bool pairs = series && (length_o < O || t.correlation);
+    std::vector<corr::PairStats> pair_store(pairs ? R * K : 0);
+    auto stats_of = [](const Model<T>& m) {
+        return corr::pair_stats(static_cast<const RegularLattice<T>&>(m.get_graph()));
+    };
+    // Records replica r's observables at grid time k (the statistics at k already stored if `pairs`).
+    auto record_at = [&](std::size_t r, std::size_t k, const Model<T>& m) {
+        for (std::size_t o = 0; o < O; ++o)
+            slot(r, k, o) = pairs && o == length_o
+                                ? corr::coarsening_length(corr::configuration_correlation(pair_store[r * K + k]))
+                                : replica_obs[r][o](m);
     };
 
     if (use_threshold || series) {
@@ -361,8 +471,8 @@ Row task_ensemble(const TaskParams& t, const Setup<T>& s, unsigned seed, int thr
                     if (use_threshold && threshold_times[r] < 0 && m.largest_opinion_fraction() >= x - 1e-12)
                         threshold_times[r] = now;
                 if (series && recorded[r] < K && grid[recorded[r]] == now) {
-                    for (std::size_t o = 0; o < O; ++o) slot(r, recorded[r], o) = replica_obs[r][o](m);
-                    if (t.correlation) curves[r * K + recorded[r]] = curve_of(m);
+                    if (pairs) pair_store[r * K + recorded[r]] = stats_of(m);
+                    record_at(r, recorded[r], m);
                     ++recorded[r];
                 }
             });
@@ -381,10 +491,11 @@ Row task_ensemble(const TaskParams& t, const Setup<T>& s, unsigned seed, int thr
             const std::size_t r = static_cast<std::size_t>(replica);
             if (t.save_states)
                 finals[r] = m.get_graph().states();
-            for (; series && recorded[r] < K; ++recorded[r]) {
-                for (std::size_t o = 0; o < O; ++o) slot(r, recorded[r], o) = replica_obs[r][o](m);
-                if (t.correlation) curves[r * K + recorded[r]] = curve_of(m);
+            if (pairs && recorded[r] < K) {   // the final state's statistics, once for all remaining times
+                const corr::PairStats final_stats = stats_of(m);
+                for (std::size_t k = recorded[r]; k < K; ++k) pair_store[r * K + k] = final_stats;
             }
+            for (; series && recorded[r] < K; ++recorded[r]) record_at(r, recorded[r], m);
             if constexpr (std::is_integral<T>::value)
                 if (keep_domains) domains[r] = find_domains(m.get_graph());
             if (keep_clusters) {
@@ -492,6 +603,7 @@ Row task_ensemble(const TaskParams& t, const Setup<T>& s, unsigned seed, int thr
     }
 
     // ---- time series: averages over replicas at each recording time ----
+    std::vector<GroupEstimate> ensemble_curves(t.correlation ? K : 0);   // --correlation, per time
     if (series) {
         // Per replica: when consensus was (first) reached, -1 if never.
         std::vector<long long> consensus_at(R, -1);
@@ -504,6 +616,8 @@ Row task_ensemble(const TaskParams& t, const Setup<T>& s, unsigned seed, int thr
             header.push_back(n + "_mean_running");
         }
         CsvWriter csv(path_for(prefix, "timeseries"), header);
+        CsvWriter pair_sums(pairs ? path_for(prefix, "pairs") : std::string(),
+                            {"time", "group", "stat", "index", "sum", "sum_running"});
         std::vector<std::vector<double>> printed;   // per time: means of the observables
         for (std::size_t k = 0; k < K; ++k) {
             std::size_t running = 0, surviving = 0;
@@ -515,7 +629,30 @@ Row task_ensemble(const TaskParams& t, const Setup<T>& s, unsigned seed, int thr
             }
             std::vector<double> values = {static_cast<double>(running) / R, static_cast<double>(surviving) / R};
             std::vector<double> means;
+            // Ensemble-centred G(r) and length: the replicas' statistics summed per group (in
+            // replica order), over all replicas and over those still running.
+            GroupEstimate est;
+            double length_running = std::nan("");
+            if (pairs) {
+                std::vector<corr::EnsembleSums> all(static_cast<std::size_t>(kReplicaGroups)), run(all.size());
+                for (std::size_t i = 0; i < R; ++i) {
+                    const std::size_t g = static_cast<std::size_t>((first + static_cast<long long>(i)) % kReplicaGroups);
+                    all[g].add(pair_store[i * K + k]);
+                    if (is_running[i]) run[g].add(pair_store[i * K + k]);
+                }
+                est = group_estimate(all);
+                corr::EnsembleSums run_total;
+                for (const auto& g : run) run_total += g;
+                if (run_total.count > 0) length_running = corr::ensemble_length(run_total);
+                write_pair_sums(pair_sums, grid[k], all, run);
+                if (t.correlation) ensemble_curves[k] = est;
+            }
             for (std::size_t o = 0; o < O; ++o) {
+                if (pairs && o == length_o) {
+                    values.insert(values.end(), {est.length, est.length_err, length_running});
+                    means.push_back(est.length);
+                    continue;
+                }
                 double sum = 0.0, sum2 = 0.0, sum_run = 0.0;
                 for (std::size_t i = 0; i < R; ++i) {
                     const double v = slot(i, k, o);
@@ -563,26 +700,25 @@ Row task_ensemble(const TaskParams& t, const Setup<T>& s, unsigned seed, int thr
                               << fmt(printed[k][o]);
                 std::cout << '\n';
             }
+            // The table's length (ensemble-centred) and the "Final values" length (mean of the
+            // replicas' own lengths) are different estimators and can differ a lot.
+            if (pairs && length_o < O)
+                std::cout << "length: the time-series length is ensemble-centred (G(r) from the replica-averaged "
+                             "pair statistics); the final value is the per-configuration mean (each replica's own "
+                             "G(r), biased low once domains are a sizable fraction of the system)\n";
             if (!prefix.empty()) std::cout << "Full time series (with errors and survivor means) in " << path_for(prefix, "timeseries") << '\n';
+            if (pairs && !prefix.empty())
+                std::cout << "Ensemble G(r) sums per replica group (for odspy merge) in " << path_for(prefix, "pairs") << '\n';
             std::cout << '\n';
         }
     }
 
-    // ---- G(r) curves: mean and standard error over replicas at each time ----
+    // ---- G(r) curves: ensemble-centred, with group-jackknife errors, at each time ----
     if (t.correlation && !prefix.empty()) {
         CsvWriter out(path_for(prefix, "correlation"), {"time", "r", "G_mean", "G_err"});
-        for (std::size_t k = 0; k < K; ++k) {
-            const std::size_t len = curves[k].size();   // replica 0's curve fixes the length
-            for (std::size_t d = 0; d < len; ++d) {
-                double sum = 0.0, sum2 = 0.0;
-                for (std::size_t i = 0; i < R; ++i) {
-                    const double g = curves[i * K + k][d];
-                    sum += g; sum2 += g * g;
-                }
-                const double mean = sum / R, sd = std::sqrt(std::max(0.0, sum2 / R - mean * mean));
-                out.row(grid[k], d, mean, sd / std::sqrt(static_cast<double>(R)));
-            }
-        }
+        for (std::size_t k = 0; k < K; ++k)
+            for (std::size_t d = 0; d < ensemble_curves[k].G.size(); ++d)
+                out.row(grid[k], d, ensemble_curves[k].G[d], ensemble_curves[k].G_err[d]);
     }
 
     if (verbose) {

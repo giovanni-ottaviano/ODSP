@@ -6,7 +6,8 @@ single run's rows. A sweep is split with ``--sweep-point i``: each job runs the 
 point i of the declared sweep (and may itself be one replica block of that point).
 ``merge`` joins the pieces back into one prefix that the rest of odspy reads as if it came
 from one run: per-replica files are concatenated in replica order, aggregate files are
-recombined exactly from the blocks' replica counts, means and errors, sweep rows
+recombined exactly from the blocks' replica counts, means and errors (the ensemble-centred
+length columns and G(r) curves from the blocks' pair sums, see odspy.pairs), sweep rows
 (statistics such as the median, which cannot be recombined from aggregates) are recomputed
 from the merged replicas files, and the points' one-row sweep tables are stacked in point
 order.
@@ -27,6 +28,9 @@ from .errors import InputError
 from .helpers import _driver_median, _num, is_first_passage, replica_times
 from .io import (SUFFIXES, Outputs, Provenance, Table, _read_lines, _reduce_prefix, _to_column,
                  find_outputs, read_config)
+from .pairs import HEADER as _PAIRS_HEADER
+from .pairs import (EnsembleSums, GroupEstimate, PairSums, group_estimate, pair_rows, parse_pairs,
+                    running_length)
 
 # Configuration keys that may differ between the inputs of one merge: where the files went,
 # how many threads ran them, and which part of the run each input holds.
@@ -37,7 +41,10 @@ _MERGED_TAG = "# merged by odspy from: "
 _COMMAND_TAG = "# command: "
 # Characters for which the driver quotes an argument of its command line (Driver.hpp).
 _SHELL_SPECIAL = set(" \t'\"\\$*?;&|<>()")
-_FILE_NAME_RE = re.compile(r"(?:point(\d+)_)?(" + "|".join(SUFFIXES) + r")\.csv")
+# The files merge joins: odspy's outputs and the driver's pair sums (prefix_pairs.csv), which
+# only merge reads (the ensemble-centred length and G(r) of a split run are rebuilt from them).
+FILE_KINDS = (*SUFFIXES, "pairs")
+_FILE_NAME_RE = re.compile(r"(?:point(\d+)_)?(" + "|".join(FILE_KINDS) + r")\.csv")
 # Per-replica files: one row (or several) per replica, labelled by replica.
 _PER_REPLICA = ("replicas", "trajectories", "clusters", "domains")
 
@@ -212,9 +219,10 @@ def _check_blocks(blocks: list[_Input], names: str) -> None:
                              f"contiguous ({missing} missing)")
         if a.last + 1 > b.first:
             raise InputError(f"cannot merge {names}: {a.range()} and {b.range()} overlap")
-    kinds = {k for k in blocks[0].files if k[1] != "fixation"}
+    # (a missing pairs file gets its own message in _merge_blocks)
+    kinds = {k for k in blocks[0].files if k[1] not in ("fixation", "pairs")}
     for b in blocks[1:]:
-        other = {k for k in b.files if k[1] != "fixation"}
+        other = {k for k in b.files if k[1] not in ("fixation", "pairs")}
         if other != kinds:
             extra = sorted(other ^ kinds, key=str)[0]
             label = ("" if extra[0] is None else f"point{extra[0]}_") + extra[1]
@@ -370,9 +378,55 @@ def _pool(sizes: list[int], means: list[float], errs: list[float]) -> tuple[floa
     return mean, math.sqrt(var) / math.sqrt(total)
 
 
-def _recombine(files: list[_Csv], sizes: list[int], keys: int, names: str) -> tuple[str, list[str]]:
+@dataclass
+class _Pairs:
+    """The merged pair sums of one point (time -> group -> (all, running)) and the estimates
+    the driver computes from them, per time: G(r), length and their jackknife errors, and the
+    length of the running replicas."""
+    sums: PairSums
+    estimates: dict[int, GroupEstimate]
+    running: dict[int, float]
+
+
+def _merge_pairs(files: list[_Csv], sizes: list[int], names: str) -> _Pairs:
+    """The blocks' pair sums added up per (time, group), in block order (EnsembleSums +=:
+    plain sums, the continuous deviation sums re-referenced to a common pivot), and the
+    estimates recomputed from them."""
+    _check_headers(files, names)
+    parsed = [parse_pairs(f.path, f.header, f.data) for f in files]
+    for f, p in zip(files[1:], parsed[1:]):
+        if list(p) != list(parsed[0]):
+            raise InputError(f"cannot merge {names}: {files[0].path} and {f.path} have different times")
+    total = sum(sizes)
+    sums: PairSums = {}
+    for t in parsed[0]:
+        merged: dict[int, list[EnsembleSums]] = {}
+        for p in parsed:
+            for g, (a, b) in p[t].items():
+                acc = merged.setdefault(g, [EnsembleSums(), EnsembleSums()])
+                acc[0] += a
+                acc[1] += b
+        count = sum(a.count for a, _ in merged.values())
+        if count != total:
+            raise InputError(f"cannot merge {names}: the pairs files hold {count} replicas at "
+                             f"time {t}, the blocks {total}")
+        sums[t] = {g: (a, b) for g, (a, b) in sorted(merged.items())}
+    return _Pairs(sums, {t: group_estimate({g: a for g, (a, _) in groups.items()})
+                         for t, groups in sums.items()},
+                  {t: running_length({g: b for g, (_, b) in groups.items()})
+                   for t, groups in sums.items()})
+
+
+def _pairs_lines(pairs: _Pairs) -> tuple[str, list[str]]:
+    return _PAIRS_HEADER, [",".join([str(t), str(g), stat, str(i), _fmt(v), _fmt(vr)])
+                           for t, g, stat, i, v, vr in pair_rows(pairs.sums)]
+
+
+def _recombine(files: list[_Csv], sizes: list[int], keys: int, names: str,
+               pairs: _Pairs | None = None) -> tuple[str, list[str]]:
     """An ensemble time series (keys = 1: time) or G(r) table (keys = 2: time, r), rebuilt
-    from the blocks' rows."""
+    from the blocks' rows. The ensemble-centred columns (length_mean, length_err,
+    length_mean_running; G_mean, G_err) are recomputed from the merged pair sums `pairs`."""
     _check_headers(files, names)
     cols = files[0].names
     if keys == 1:
@@ -389,6 +443,20 @@ def _recombine(files: list[_Csv], sizes: list[int], keys: int, names: str) -> tu
         if [c[:keys] for c in r] != [c[:keys] for c in rows[0]]:
             what = "times" if keys == 1 else "times and distances r"
             raise InputError(f"cannot merge {names}: {files[0].path} and {f.path} have different {what}")
+    if keys == 2 or "length_mean" in cols:
+        if pairs is None:
+            raise InputError(f"cannot merge {names}: {files[0].path}: no pair sums to rebuild it from")
+        times = [int(c[0]) for c in rows[0]]
+        if sorted(set(times)) != list(pairs.sums):
+            raise InputError(f"cannot merge {names}: {files[0].path} and the pairs files have "
+                             "different times")
+    if keys == 2:
+        want = [[str(t), str(r)] for t in pairs.sums for r in range(len(pairs.estimates[t].G))]
+        if [c[:2] for c in rows[0]] != want:
+            raise InputError(f"cannot merge {names}: {files[0].path} and the pairs files have "
+                             "different times and distances r")
+        return files[0].header, [f"{t},{r},{_fmt(pairs.estimates[int(t)].G[int(r)])},"
+                                 f"{_fmt(pairs.estimates[int(t)].G_err[int(r)])}" for t, r in want]
     total = sum(sizes)
     data = []
     for cells in zip(*rows):
@@ -400,13 +468,15 @@ def _recombine(files: list[_Csv], sizes: list[int], keys: int, names: str) -> tu
             surviving = [round(v[1] * r) for v, r in zip(vals, sizes)]
             out += [_fmt(sum(running) / total), _fmt(sum(surviving) / total)]
             for j in range(2, len(vals[0]), 3):
+                if cols[keys + j] == "length_mean":
+                    t = int(out[0])
+                    est = pairs.estimates[t]
+                    out += [_fmt(est.length), _fmt(est.length_err), _fmt(pairs.running[t])]
+                    continue
                 mean, err = _pool(sizes, [v[j] for v in vals], [v[j + 1] for v in vals])
                 n = sum(running)
                 run_sum = sum(k * v[j + 2] for k, v in zip(running, vals) if k > 0)
                 out += [_fmt(mean), _fmt(err), _fmt(run_sum / n if n else math.nan)]
-        else:
-            mean, err = _pool(sizes, [v[0] for v in vals], [v[1] for v in vals])
-            out += [_fmt(mean), _fmt(err)]
         data.append(",".join(out))
     return files[0].header, data
 
@@ -567,13 +637,45 @@ def _merge_blocks(blocks: list[_Input], out: str, names: str) -> tuple[_Merged, 
                   key=lambda k: (k[0] is not None, k[0] or 0, k[1] == "sweep", k[1]))
     merged: _Merged = {}
     preambles: dict[tuple[int | None, str], list[str]] = {}
+    pairs: dict[int | None, _Pairs] = {}
+    read: dict[tuple[int | None, str], list[_Csv]] = {}
+
+    def files_of(key: tuple[int | None, str]) -> list[_Csv]:
+        """The files of `key` of the blocks that hold one (each read once)."""
+        if key not in read:
+            read[key] = [_read_csv(b.files[key], key[1] == "states") for b in blocks if key in b.files]
+        return read[key]
+
+    def pair_sums(point: int | None) -> _Pairs | None:
+        """The point's merged pair sums; every block must hold its pairs file, except a single
+        block without one (an older whole run or sweep point: None, its rows are kept)."""
+        key = (point, "pairs")
+        if len(blocks) == 1 and key not in blocks[0].files:
+            return None
+        if point not in pairs:
+            for b in blocks:
+                if key not in b.files:
+                    path = f"{b.name}_{'' if point is None else f'point{point}_'}pairs.csv"
+                    raise InputError(
+                        f"cannot merge {names}: {path} is missing ({b.range()}): replica blocks "
+                        "of an ensemble time series with `length` columns or G(r) curves are "
+                        "merged from the replica-group sums in every block's pairs file (the "
+                        "ensemble-centred length and G(r) cannot be averaged from the blocks' "
+                        "values); the driver writes prefix_pairs.csv for an ensemble time series "
+                        "with `length` among the observables or with --correlation: rerun those "
+                        "blocks with the current driver")
+            pairs[point] = _merge_pairs(files_of(key), sizes, names)
+        return pairs[point]
+
     for key in keys:
         point, suffix = key
-        files = [_read_csv(b.files[key], suffix == "states") for b in blocks if key in b.files]
+        files = files_of(key)
         preambles[key] = files[0].preamble
         if suffix == "sweep":
             continue   # after the points: rows are recomputed from their merged replicas
-        if suffix in _PER_REPLICA:
+        if suffix == "pairs":
+            merged[key] = _pairs_lines(pair_sums(point))
+        elif suffix in _PER_REPLICA:
             if suffix == "replicas":
                 for f, b in zip(files, blocks):
                     _check_labels(f, b, names)
@@ -583,7 +685,14 @@ def _merge_blocks(blocks: list[_Input], out: str, names: str) -> tuple[_Merged, 
         elif suffix == "fixation":
             merged[key] = _sum_fixation(files, names)
         elif suffix in ("timeseries", "correlation") and files[0].names[0] == "time":
-            merged[key] = _recombine(files, sizes, 1 if suffix == "timeseries" else 2, names)
+            ensemble_centred = suffix == "correlation" or "length_mean" in files[0].names
+            sums = pair_sums(point) if ensemble_centred else None
+            if ensemble_centred and sums is None:
+                # one block, no pairs file: nothing to add up, its rows are the run's
+                merged[key] = (files[0].header, files[0].data)
+            else:
+                merged[key] = _recombine(files, sizes, 1 if suffix == "timeseries" else 2,
+                                         names, sums)
         else:
             raise InputError(f"cannot merge {names}: {files[0].path} cannot be merged across "
                              "replica blocks")
@@ -672,11 +781,16 @@ def merge(out: str | Path, inputs: Sequence[str | Path]) -> Outputs:
     and commit, hold contiguous, non-overlapping replica ranges for each point, and together
     every point of the sweep once. Per-replica files (replicas, trajectories, clusters,
     domains) are concatenated in replica order, states files joined column-wise, fixation
-    counts summed (a block without a fixation file adds none), ensemble time series and G(r)
-    tables recombined from each block's replica count, means and errors (err = sd_pop /
-    sqrt(R), as the driver writes it), and sweep rows recomputed from the merged replicas
-    files; the one-row sweep tables of the points are stacked in point order and the
-    `point<i>` files kept. Stationary sweep points need one input each; a whole stationary
+    counts summed (a block without a fixation file adds none), ensemble time series
+    recombined from each block's replica count, means and errors (err = sd_pop / sqrt(R), as
+    the driver writes it), except the ensemble-centred columns: the pair sums
+    (prefix_pairs.csv) of the blocks are added per (time, replica group) and written, and
+    length_mean, length_err, length_mean_running and the G(r) table (G_mean, G_err) are
+    recomputed from them with the driver's estimator and group jackknife (odspy.pairs); a
+    block without its pairs file is refused when they are needed, except a single block (an
+    older whole run or sweep point), whose time series and G(r) rows are kept as written. Sweep rows are recomputed
+    from the merged replicas files; the one-row sweep tables of the points are stacked in
+    point order and the `point<i>` files kept. Stationary sweep points need one input each; a whole stationary
     run (without --sweep-point) is one input, whose files are copied. Every merged file
     keeps the first input's preamble, with the configuration and the '# command:' line updated
     (replicas = the total, first-replica = the smallest start, dropped when 0, sweep-point

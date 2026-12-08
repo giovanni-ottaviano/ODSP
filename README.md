@@ -118,6 +118,11 @@ odsp --model deffuant --epsilon 0.2 --graph complete --n 1000 --task ensemble --
   is exact since an absorbed state never changes), its mean over the runs still
   active, the fraction of runs still active, and the survival probability S(t)
   (fraction not yet in consensus; first passage for models that can leave it).
+  The coarsening length is the exception: `length_mean` is the length of the
+  ensemble-centred G(r) (below), not a mean of per-replica lengths,
+  `length_err` its delete-a-group jackknife error over the replica groups,
+  and `length_mean_running` the same estimator over the runs still active
+  (NaN when none); the sums behind them go to `prefix_pairs.csv`.
   `--sweep key=v1,v2,...` or `key=start:stop:step` repeats `ensemble` or
   `stationary` for each value of any option and writes one table.
   `--sweep2 key2=...` adds a second option and runs every combination
@@ -156,8 +161,10 @@ odsp --model deffuant --epsilon 0.2 --graph complete --n 1000 --task ensemble --
   Jobs with the same seed and `--first-replica 0`, `R1`, `R1+R2`, ... write,
   concatenated, exactly the per-replica rows of one run with all the
   replicas; in a sweep the offset applies at every point. Aggregated files
-  (`_timeseries.csv`, `_sweep.csv`, `_fixation.csv`) cover each job's own
-  replicas only. A replica that starts in consensus stops at time 0.
+  (`_timeseries.csv`, `_sweep.csv`, `_fixation.csv`, `_correlation.csv`,
+  `_pairs.csv`) cover each job's own replicas only; `_pairs.csv` keeps the
+  replica groups of the whole run (global index mod 20) for merging. A replica
+  that starts in consensus stops at time 0.
 - **Splitting a sweep across jobs**: `--sweep-point i` (with `--sweep`, and
   `--sweep2` if given) validates the whole grid but runs only point i (0-based,
   `--sweep` outer, `--sweep2` inner), with the seed it gets in the full run.
@@ -336,8 +343,72 @@ sweep (Monte Carlo step) is N updates.
   S(k_min), with jackknife errors); and the two-time autocorrelation C(t, t_w)
   and overlap (observables `autocorrelation`, `overlap` with `--tw t1,t2,...`).
   `--correlation` writes the G(r) curves: per recording time (`run`),
-  averaged over replicas (`ensemble` time series) or over samples
+  ensemble-centred (`ensemble` time series, below) or averaged over samples
   (`stationary`).
+- **Ensemble-centred G(r) and length** (`ensemble` time series: the `length`
+  columns and the `--correlation` curves). Centring each configuration on its
+  own shares subtracts its own m² (±1 spins), which is far from 0 once domains
+  are a sizable fraction of the system, so a per-configuration G(r) and its
+  length are biased low. Ensemble time series instead average the pair
+  agreement P_same(r) and the shares p_k over the replicas first,
+  G(r) = (⟨P_same(r)⟩ − Σ_k ⟨p_k⟩²) / (1 − Σ_k ⟨p_k⟩²) (for ±1 spins
+  ⟨s_i s_{i+r}⟩ − ⟨m⟩², normalised), with G = 1 when the whole ensemble is in
+  consensus on one label; continuous opinions use the Pearson correlation about
+  the ensemble mean M: its denominator, the variance about M, includes the
+  between-replica spread of the replicas' mean opinions m_c, and so does its
+  numerator (through d = m_c − M), so G(r) tends to spread / variance, not 0, at
+  large r when the replicas' means differ. The length is where this G first
+  drops to ½. Caveats: (i) an absorbed replica enters with P_same(r) = 1 at
+  every r; once a sizeable fraction of the ensemble is absorbed (e.g. at
+  different labels), G develops a plateau and `length_mean` heads to r_max, so
+  for coarsening use `length_mean_running`, centred on the running replicas'
+  own shares; (ii)
+  Σ_k ⟨p_k⟩² from R replicas is biased up by about Σ_k Var(p_k)/R (for ±1
+  spins G is low by about Var(m)/R): negligible for R ~ 200, not for R ~ 5.
+  Errors (`length_err`, `G_err`) are a delete-a-group jackknife over replica
+  groups: replica i (its global index, `--first-replica` included) is in group
+  i mod 20, so an ensemble of fewer than 20 replicas has one group per
+  replica, and the blocks of a split run fill the same groups as the whole run.
+  The delete-a-group formula assumes equal groups: use R a multiple of 20, or
+  R ≫ 20 (otherwise some groups hold one replica more than others and the error
+  is approximate).
+  Where there is a single configuration -- the `run` task and the final
+  per-replica values (`prefix_replicas.csv`, the end-of-run summary,
+  `prefix_trajectories.csv`) -- `length` stays per-configuration, with that
+  bias.
+- **Pair sums** (`prefix_pairs.csv`, `prefix_point<i>_pairs.csv` in sweeps):
+  written by an `ensemble` time series with `length` among the observables or
+  with `--correlation`, so that `odspy merge` can rebuild the ensemble-centred
+  estimates of a split run: the blocks' rows with the same time, group, stat
+  and index add up, except the continuous `pivot`, `dmean`, `dmean_sq` and
+  `dmean_edge`, which are first re-referenced to a common pivot
+  (`EnsembleSums::operator+=` in `Correlations.hpp`). An accumulator with
+  count 0 (a `sum_running` column with no running replica) contributes
+  nothing: its 0 fields, `pivot` included, are placeholders, not a reference
+  to re-reference from. The merged estimates equal those of the unsplit run up
+  to floating-point summation order (bit for bit only in special cases, e.g.
+  discrete groups whose replicas all come from one block). Columns
+  `time,group,stat,index,sum,sum_running`: for every recording time
+  (ascending), every non-empty replica group (ascending, 0..19), the fields of
+  the group's sums over all its replicas (`sum`) and over those still running
+  at that time (`sum_running`; 0 for a field the running sums lack). Rows of a
+  group, in this order (`index` = r for per-distance fields, r = 0..r_max with
+  r_max = half the shortest side; the opinion label for shares; 0 otherwise):
+  `count` (the number of replicas; of running replicas); discrete opinions: `same` r (sum of
+  P_same(r)), `share` label (sum of the shares; labels ascending, those held in
+  some replica of the group); continuous opinions, with m_c a configuration's
+  mean opinion and sums over the group's replicas: `pivot` (the reference of
+  the deviation sums: the mean opinion of the group's first replica, or first
+  running replica for `sum_running`, which is 0 when none is running),
+  `dmean` (Σ (m_c − pivot)), `dmean_sq` (Σ (m_c − pivot)²), `var` (Σ of the
+  configurations' variances about m_c), `cov` r (Σ of the pair mean of
+  (x_i − m_c)(x_j − m_c) at distance r; r = 0 is `var`), `edge` r (Σ of the
+  pair mean of (x_i − m_c) + (x_j − m_c); 0 except with open boundaries),
+  `dmean_edge` r (Σ (m_c − pivot) edge_c(r)). Values are written exactly
+  (shortest round-trip form). Memory: the driver keeps every replica's pair
+  statistics for every recording time until the run ends, R × K × (r_max + 1)
+  doubles for R replicas and K times (×2 for continuous opinions), e.g.
+  ~16 MB for 200 replicas × 40 times on a 512² lattice.
 - **Domains and freezing** (`Domains.hpp`, discrete opinions, any graph): a
   domain is a maximal group of same-opinion nodes connected through
   same-opinion edges, found by union-find in O(N·degree) at each reading.
@@ -453,7 +524,8 @@ the closest prefixes in its folder as suggestions; a prefix named like a command
          --sweep2 temperature=2.1:2.4:0.05 --replicas 4 --samples 200 --csv out/st
     python/.venv/bin/odspy crossings out/st --column binder --boot 2000
 
-    # fits: a time series against time (bootstrap over replicas) ...
+    # fits: a time series against time (bootstrap over replicas; for `length`, the
+    # jackknife over the replica groups of out/ens_pairs.csv) ...
     python/.venv/bin/odspy fit out/ens --x time --y length --range 2:40 --model power
     # ... or the mean consensus time against system size (several runs or one dims sweep)
     odsp --model voter --task ensemble --sweep dims=6x6,8x8,12x12,16x16 --replicas 50 --csv out/es
@@ -468,14 +540,24 @@ cluster jobs, each running one replica block (`--first-replica k --replicas R`)
 and/or one sweep point (`--sweep-point i`). `odspy merge` joins their outputs
 into the prefix `OUT`, which every other command then reads as if it came from
 one run: per-replica files are concatenated in replica order, ensemble time
-series, G(r) and fixation counts recombined exactly from the blocks, sweep rows
+series and fixation counts recombined exactly from the blocks, sweep rows
 recomputed from the merged replicas files (the point files are kept as
-`OUT_point<i>_*`, the sweep table in point order). It refuses, naming the
+`OUT_point<i>_*`, the sweep table in point order). The ensemble-centred
+`length_mean`, `length_err`, `length_mean_running` and G(r) curves cannot be
+averaged from the blocks: the blocks' pair sums (`_pairs.csv`, see "Pair
+sums") are added per time and replica group and written as `OUT_pairs.csv`,
+and those columns and curves are recomputed from them with the driver's
+estimator and group jackknife (`odspy.pairs`); the result equals the unsplit
+run up to floating-point summation order. It refuses, naming the
 inputs, configurations that differ (apart from `csv`, `threads`,
 `first-replica`, `sweep-point`, `replicas`), different ODSP versions or
-commits, replica ranges with a gap or an overlap, and a sweep with a missing or
-duplicated point. Files of an earlier merge into the same `OUT` that the new
-one does not write are removed. The report is saved as `OUT_merge_report.txt`.
+commits, replica ranges with a gap or an overlap, a sweep with a missing or
+duplicated point, and replica blocks of an ensemble time series with `length`
+columns (or G(r) curves) when a block lacks its pairs file (outputs of an older
+driver: rerun those blocks with the current driver). A single block without a
+pairs file (an older whole run, or a sweep point run whole) has nothing to add
+up: its time series and G(r) rows are kept as written. Files of an earlier
+merge into the same `OUT` that the new one does not write are removed. The report is saved as `OUT_merge_report.txt`.
 
     python/.venv/bin/odspy merge out/all out/job0 out/job1 out/job2
 
@@ -515,7 +597,16 @@ The suite never looks more certain than the data is:
   whole replicas and the goodness of fit from the replica covariance (Hotelling's
   T², whose expectation E[T²] is shown; when T² exceeds it the errors are scaled
   by sqrt(T²/E[T²])); without `prefix_trajectories.csv` the fit is labelled
-  "errors not trustworthy" and no p-value is given. Fits to G(r) and to a single
+  "errors not trustworthy" and no p-value is given. The trajectories are used only
+  when their means reproduce the time series' `<obs>_mean` (to rounding); otherwise
+  `fit` warns and falls back to the plain fit. The ensemble-centred `length` is not
+  the mean of the replicas' own lengths (those are in the trajectories file): its fit
+  takes the `length_mean` points, and the errors of the parameters (and of the points)
+  come from a delete-a-group jackknife over the replica groups of `prefix_pairs.csv`
+  (each leave-one-group-out curve rebuilt from the pair sums and refitted; goodness of
+  fit with the jackknife covariance when the groups number at least 2K). An older
+  output without a pairs file keeps the bootstrap, labelled as the per-configuration
+  estimator (biased low). Fits to G(r) and to a single
   run's time series are labelled the same way (their points share configurations).
   A correlation file with one G(r) curve per time (or sweep) is never fitted as
   one pooled set: `fit` takes the last curve and says so, `--curve VALUE` picks

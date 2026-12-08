@@ -292,10 +292,13 @@ transitions). Open items found along the way:
   rho ~ 0.03-0.05, merge the `_flip` loop into `_apply`, precompute
   threshold x N, fix the header comment. A fix changes the rf-voter's random
   stream after a switch: rerun the rfvoter check and the timing stage after it.
-- **`length` observable bias (S).** G(r) subtracts each sample's m^2, which
-  biases the correlation length low in finite systems as domains grow (the
-  majority coarsening uses 1/rho instead; b = 0.459 from `length` against
-  ~0.49 from 1/rho). Subtract the ensemble m^2, or document the estimator.
+- ~~**`length` observable bias (S).**~~ Done 2026-12-08: ensemble time series
+  and `--correlation` curves use the ensemble-centred G(r) =
+  (<P_same(r)> - sum_k <p_k>^2) / (1 - sum_k <p_k>^2) (Pearson about the
+  ensemble mean for continuous opinions), with delete-a-group jackknife errors
+  over 20 replica groups; per-group sums go to `prefix_pairs.csv`, from which
+  `odspy merge` rebuilds split runs. Single configurations (run task, final
+  values) keep the per-configuration estimator, documented as biased low.
 - ~~**Sign changes per chain (S).**~~ Done 2026-12-08: the stationary task
   counts the sign changes of x per chain (`sign_changes`, `sign_changes_min`;
   NaN where x is not sign-symmetric), the driver and odspy note chains with

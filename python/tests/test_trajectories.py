@@ -267,15 +267,17 @@ def test_bootstrap_errors_drop_the_plain_fits_unknown_errors_note(monkeypatch):
 JACKKNIFE = "delete-a-group jackknife over replica groups"
 
 
-def _copy_run(prefix, dest, drop_pairs=False, per_config=False):
-    """A copy of the run's files in `dest`; drop_pairs removes its pairs file; per_config
+def _copy_run(prefix, dest, drop_pairs=False, per_config=False, drop_traj=False):
+    """A copy of the run's files in `dest`; drop_pairs removes its pairs file, drop_traj its
+    trajectories; per_config
     rewrites length_mean as the mean of the replicas' own lengths (the trajectories), as the
     driver wrote it before the ensemble-centred estimator (an older output)."""
     import shutil
     src = Path(prefix)
     dest.mkdir()
     for f in src.parent.glob(src.name + "_*"):
-        if not (drop_pairs and f.name.endswith("_pairs.csv")):
+        if not ((drop_pairs and f.name.endswith("_pairs.csv"))
+                or (drop_traj and f.name.endswith("_trajectories.csv"))):
             shutil.copy(f, dest / f.name)
     new = dest / src.name
     if per_config:
@@ -390,6 +392,58 @@ def test_length_fit_without_its_pairs_file_does_not_bootstrap_other_values(outpu
     assert not any("per-configuration estimator" in w for w in r.warnings)
     want = np.asarray(find_outputs(gone).get("timeseries_ensemble")["length_mean"], float)
     assert np.array_equal(r.y, want)
+
+
+def test_length_fit_without_pairs_file_or_trajectories_does_not_name_the_estimator(outputs,
+                                                                                   tmp_path):
+    """Neither a pairs file nor trajectories: an older output and a current one whose pairs
+    file was removed cannot be told apart, so the label names both, not one."""
+    from odspy.helpers import coarsening_fit
+    bare = _copy_run(outputs["ens"], tmp_path / "bare", drop_pairs=True, drop_traj=True)
+    r = coarsening_fit(bare, "length", xrange=(2, 100))
+    label = [w for w in r.warnings if w.startswith("length_mean:")]
+    assert len(label) == 1
+    assert "cannot tell" in label[0] and "older driver" in label[0]
+    assert "per-configuration estimator" in label[0] and "ensemble-centred" in label[0]
+    assert "pairs.csv" in label[0]
+    assert LABEL in r.warnings
+
+
+def test_length_jackknife_goodness_of_fit_note_names_its_covariance(outputs):
+    """With g >= 2K the jackknife fit is assessed; the note names the jackknife covariance of
+    the replica groups and says the p-value is approximate (nonlinear estimator)."""
+    from odspy.helpers import coarsening_fit
+    ts = find_outputs(outputs["ens"]).get("timeseries_ensemble")
+    t = np.asarray(ts["time"], float)
+    lo, hi = t[t >= 2][0], t[t >= 2][min(5, int((t >= 2).sum()) - 1)]
+    r = coarsening_fit(outputs["ens"], "length", xrange=(lo, hi))
+    assert r.method == JACKKNIFE and r.chi2 is not None
+    note = [n for n in r.notes if "Hotelling" in n]
+    assert len(note) == 1
+    assert "jackknife covariance of the replica groups" in note[0]
+    assert "approximate" in note[0] and "nonlinear" in note[0]
+    assert "replica covariance" not in note[0]
+
+
+def test_jackknife_covariance_counts_only_the_groups_it_keeps():
+    """Leave-one-group-out rows with non-finite values at fitted times are dropped from the
+    covariance, and the sample size passed to Hotelling is the number of rows kept."""
+    from odspy.trajectories import _jackknife_cov
+    rng = np.random.default_rng(3)
+    Y = rng.normal(size=(8, 5))
+    used = np.array([True, True, False, True, False])
+    C, n = _jackknife_cov(Y, used)
+    assert n == 8 and C.shape == (3, 3)
+    Y[2, 0] = np.nan                       # a fitted time: row dropped
+    Y[5, 2] = np.inf                       # an unfitted time: row kept
+    C, n = _jackknife_cov(Y, used)
+    assert n == 7
+    Yk = np.delete(Y, 2, axis=0)[:, used]
+    D = Yk - Yk.mean(axis=0)
+    assert np.allclose(C, 6 / 7 * D.T @ D)
+    Y[[0, 1], 1] = np.nan                  # 5 rows left < 2K = 6: not assessed
+    C, n = _jackknife_cov(Y, used)
+    assert C is None and n == 5
 
 
 def test_trajectories_that_do_not_reproduce_the_mean_are_not_bootstrapped():

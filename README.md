@@ -604,9 +604,11 @@ The suite never looks more certain than the data is:
   takes the `length_mean` points, and the errors of the parameters (and of the points)
   come from a delete-a-group jackknife over the replica groups of `prefix_pairs.csv`
   (each leave-one-group-out curve rebuilt from the pair sums and refitted; goodness of
-  fit with the jackknife covariance when the groups number at least 2K). An older
-  output without a pairs file keeps the bootstrap, labelled as the per-configuration
-  estimator (biased low). Fits to G(r) and to a single
+  fit with the jackknife covariance when the groups with finite values number at least
+  2K; its p is approximate, the length being a nonlinear estimator). An older output
+  without a pairs file keeps the bootstrap, labelled as the per-configuration estimator
+  (biased low); with neither a pairs file nor trajectories the label says that an older
+  and a current output cannot be told apart. Fits to G(r) and to a single
   run's time series are labelled the same way (their points share configurations).
   A correlation file with one G(r) curve per time (or sweep) is never fitted as
   one pooled set: `fit` takes the last curve and says so, `--curve VALUE` picks

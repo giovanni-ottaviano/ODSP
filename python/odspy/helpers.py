@@ -245,8 +245,8 @@ def coarsening_fit(prefix, observable, model="power", xrange=None, transform=Non
     for bootstrap errors when it exists; otherwise the result is labelled
     "errors not trustworthy: correlated points". The ensemble-centred `length` is fitted
     at its `length_mean` points with jackknife errors over the replica groups of
-    `_pairs.csv` (labelled as the per-configuration estimator for an older output without
-    one); see fit_timeseries."""
+    `_pairs.csv`; without one, labelled as the per-configuration estimator when trajectories
+    show an older output, or as undetermined without trajectories; see fit_timeseries."""
     out = find_outputs(prefix)
     ts = out.get("timeseries_ensemble")
     if ts is None:

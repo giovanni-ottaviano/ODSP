@@ -37,6 +37,12 @@ PER_CONFIGURATION = ("length_mean: the per-configuration estimator (no <prefix>_
                      "output of an older driver, whose length_mean averages the replicas' own "
                      "lengths, each from a G(r) centred on its configuration's own shares, "
                      "biased low once domains are a sizable fraction of the system)")
+NO_PAIRS = ("length_mean: no <prefix>_pairs.csv and no trajectories next to the time series, "
+            "so odspy cannot tell which estimator it holds: an output of an older driver holds "
+            "the per-configuration estimator (the mean of the replicas' own lengths, each from a "
+            "G(r) centred on its configuration's own shares, biased low once domains are a "
+            "sizable fraction of the system); a current output whose pairs file was removed "
+            "holds the ensemble-centred one (keep the pairs file for the jackknife fit)")
 SINGULAR = ("goodness of fit not assessed: covariance of the replica values at the fitted times "
             "is singular")
 CORRELATED = "weighted, correlated points"
@@ -116,10 +122,12 @@ def mark_untrustworthy(r: FitResult, label: str) -> FitResult:
 
 
 def _correlated_chi2(model, xu, yu, C, p0, n: int, sample: str, need: str, spread: str,
-                     errors: np.ndarray, warnings: list[str], notes: list[str]):
+                     errors: np.ndarray, warnings: list[str], notes: list[str],
+                     covariance: str = "replica covariance", caveat: str = ""):
     """Goodness of fit of a time-series fit whose errors come from `n` independent samples
     (replicas, or replica groups) with C the estimated covariance of the fitted points (or
-    None when n < 2K): (chi2, p, E[T^2], scaled, errors), warnings and notes appended."""
+    None when n < 2K): (chi2, p, E[T^2], scaled, errors), warnings and notes appended.
+    `covariance` names C in the notes; `caveat` is appended to the note on p."""
     K, P = len(xu), len(p0)
     dof = K - P
     chi2 = p = expected = None
@@ -142,13 +150,13 @@ def _correlated_chi2(model, xu, yu, C, p0, n: int, sample: str, need: str, sprea
         except _FitFailed as e:
             chi2 = None
             warnings.append(SINGULAR if NOT_POSITIVE in str(e) else
-                            f"goodness of fit not assessed: the fit with the replica covariance "
+                            f"goodness of fit not assessed: the fit with the {covariance} "
                             f"did not converge ({e})")
         if chi2 is not None:
             p = float(stats.f.sf(chi2 * (n - dof) / ((n - 1) * dof), dof, n - dof))
-            notes.append(f"chi2 correlated: minimised over the parameters with the replica "
-                         f"covariance at the K = {K} fitted times; p from Hotelling's T^2 "
-                         f"({sample})")
+            notes.append(f"chi2 correlated: minimised over the parameters with the "
+                         f"{covariance} at the K = {K} fitted times; p from Hotelling's T^2 "
+                         f"({sample}){caveat}")
             # E[T^2] for a correct model: T^2 ~ (n-1)q/(n-q) F(q, n-q), q = K - P
             expected = (n - 1) * dof / (n - dof - 2) if n - dof - 2 > 0 else None
             if expected is not None and chi2 > expected:
@@ -167,6 +175,19 @@ def _jackknife_sd(X: np.ndarray) -> np.ndarray:
     g = X.shape[0]
     with np.errstate(invalid="ignore"):
         return np.sqrt((g - 1) / g * np.sum((X - X.mean(axis=0)) ** 2, axis=0))
+
+
+def _jackknife_cov(Y: np.ndarray, used: np.ndarray):
+    """(C, n): the delete-a-group jackknife covariance of the fitted points, (n-1)/n D^T D over
+    the n leave-one-group-out rows of Y [group, time] that are finite at every fitted time
+    (`used`), and n; C is None when n < 2K (K = fitted times: too few for Hotelling)."""
+    Yu = Y[:, used]
+    Yu = Yu[np.all(np.isfinite(Yu), axis=1)]
+    n, K = Yu.shape
+    if n < 2 * K:
+        return None, n
+    D = Yu - Yu.mean(axis=0)
+    return (n - 1) / n * (D.T @ D), n
 
 
 def _find_pairs(ts: Table) -> Path | None:
@@ -242,15 +263,14 @@ def _fit_ensemble_centred(ts: Table, observable: str, model, xrange, transform, 
              f"over the g = {g} replica groups of {path.name} (each leave-one-group-out curve "
              "refitted)"]
     K = int(used.sum())
-    C = None
-    if g >= 2 * K:
-        Yu = Y[:, used]
-        Yu = Yu[np.all(np.isfinite(Yu), axis=1)]
-        D = Yu - Yu.mean(axis=0)
-        C = (Yu.shape[0] - 1) / Yu.shape[0] * (D.T @ D)
+    C, n = _jackknife_cov(Y, used)
+    sample = f"g = {n} replica groups" if n == g else \
+        f"the g = {n} of {g} replica groups with finite values at the fitted times"
     chi2, p, expected, scaled, errors = _correlated_chi2(
-        model, xu, y[used], C, p0, g, f"g = {g} replica groups", "g >= 2K", "jackknife",
-        errors, warnings, notes)
+        model, xu, y[used], C, p0, n, sample, "g >= 2K", "jackknife", errors, warnings, notes,
+        covariance="jackknife covariance of the replica groups",
+        caveat="; approximate: the jackknife covariance of a nonlinear estimator only "
+               "approximates the Wishart form Hotelling assumes")
     return FitResult(
         model=model, params=base.params,
         errors={k: float(v) for k, v in zip(names, errors)},
@@ -303,8 +323,10 @@ def fit_timeseries(ts: Table, observable: str, model="power", xrange=None,
     leave-one-group-out curve rebuilt from the pair sums and refitted); `yerr` is the
     jackknife error of each point (the driver's `<observable>_err`); goodness of fit as above
     with the jackknife covariance and the g groups in place of R (g >= 2K). Without a pairs
-    file (an older output) the fit is made as for any observable and labelled
-    PER_CONFIGURATION.
+    file the fit is made as for any observable; with trajectories whose means reproduce
+    `<observable>_mean` (an older output) it is labelled PER_CONFIGURATION, without
+    trajectories NO_PAIRS (an older output and a current one whose pairs file was removed
+    cannot be told apart).
     """
     names = _check_model(model)[0]
     p_threshold = check_threshold(p_threshold)
@@ -324,7 +346,7 @@ def fit_timeseries(ts: Table, observable: str, model="power", xrange=None,
     labels = [PER_CONFIGURATION] if centred and auto else []
     if trajectories is None:
         r = _without_trajectories(ts, observable, model, xrange, transform, p_threshold)
-        r.warnings[:0] = labels
+        r.warnings[:0] = [NO_PAIRS] if labels else []
         return r
 
     try:

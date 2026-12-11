@@ -302,8 +302,8 @@ def write_timing(root: Path) -> None:
         "and seed",
         "# regime: the rf-voter's sampler in the window (direct until the first sweep where its "
         "rho differs from the voter's with the same seed, jump after it, unknown from a sweep "
-        "ending above 0.045 minus 3 rms sweep-to-sweep steps of rho until a sweep ends below "
-        "0.03); windows per rf-voter label: {'direct': 1} (mixed and unknown are left out)"]
+        "ending above 0.075 minus 3 rms sweep-to-sweep steps of rho until a sweep ends below "
+        "0.05); windows per rf-voter label: {'direct': 1} (mixed and unknown are left out)"]
 
     def srow(regime, lo, hi, s, err, seeds):
         row = {k: "0" for k in SPEEDUP_COLUMNS}
@@ -583,7 +583,7 @@ def test_timing_tables(generated):
     # the caption describes both regimes as they are (the direct regime keeps no bookkeeping)
     # and gives the thresholds the CSV's run used
     assert "bookkeeping" not in speed and "drawn as the voter's" in speed
-    assert r"entered when $\rho$ falls below 0.03 and left when it exceeds 0.045" in speed
+    assert r"entered when $\rho$ falls below 0.05 and left when it exceeds 0.075" in speed
 
 
 def test_speedup_caption_without_regime_line(tmp_path):

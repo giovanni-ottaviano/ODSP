@@ -36,8 +36,8 @@
 //
 // The regime follows the active-link density rho = active / total half-edges,
 // with hysteresis so the O(N k) rebuild happens rarely: the jump regime is
-// entered when rho < ENTER_JUMP_BELOW (0.03) and left when rho >
-// LEAVE_JUMP_ABOVE (0.045); set_jump_thresholds() overrides them. The rule
+// entered when rho < ENTER_JUMP_BELOW (0.05) and left when rho >
+// LEAVE_JUMP_ABOVE (0.075); set_jump_thresholds() overrides them. The rule
 // depends only on the current state, so switching is exact too. It is tested
 // on entry to a batch of updates and after each change of state, as an integer
 // comparison with thresholds precomputed as half-edge counts. On regular
@@ -66,19 +66,20 @@
 // rho < 0.005 by ~20 in 2D and 3D but ~100 in 1D (that bin's gain grows with
 // how far below 0.005 the run goes: down to rho = 10^-5, two walls, on the 1D
 // ring of 2x10^5 sites). Above it, it is slower: ~1.8-2.6x at rho = 0.1-0.2
-// and ~3.5-4.4x at 0.3-0.4. Hence the thresholds, set by the rule "smallest
-// measured break-even, never slower": leave above 0.045 (the 3D break-even,
-// ~0.049 by linear interpolation between bin centres, rounded down to a
-// multiple of 0.005 as benchmarks/rfvoter_breakeven.py does), enter below
-// 0.03 (0.7 x leave, rounded to 0.005), so that a rebuild (about one sweep of the
-// plain model) pays for itself. They are conservative, calibrated on the
-// machine where the jump regime was relatively costliest: on another machine
-// the break-even may be higher (on the cluster that produced the published
-// timings, a Xeon E5-2643 v4, the old jump regime -- 3-4 neighbour scans per
-// flip, against one now -- already beat the voter at rho = 0.05-0.1), so
-// there the defaults give away some speed between 0.03 and the local
-// break-even. To retune, run the benchmark on the target machine and change
-// the two constants below (validation/README.md, "rf-voter speed-up").
+// and ~3.5-4.4x at 0.3-0.4.
+// The same benchmark on the cluster that produces the published timings (a
+// Baobab compute node, UNIGE, GCC 13.3 -O2, 2026-12-11) puts the break-even
+// higher: rho ~ 0.10 in 1D, ~0.088 in 2D, ~0.076 in 3D, with the direct
+// regime 7-11% cheaper per sweep than the voter. The thresholds follow the
+// rule of benchmarks/rfvoter_breakeven.py on those cluster runs: leave above
+// the smallest break-even rounded down to a multiple of 0.005 (0.075), enter
+// below 0.7 x that rounded to 0.005 (0.05), so that a rebuild (about one sweep
+// of the plain model) pays for itself. On the laptop, whose break-even is
+// lower (~0.06 in 1D/2D, ~0.049 in 3D), the jump regime therefore also runs
+// where it is up to ~20% slower than the voter (3D, rho = 0.05-0.075; about
+// break-even in 1D/2D there). To retune for another machine, run the
+// benchmark there and change the two constants below (validation/README.md,
+// "rf-voter speed-up").
 //
 // When it pays off: wherever rho gets small -- 1D and quasi-1D systems, and the
 // late, nearly ordered stage of any run. On 2D/3D lattices rho stays around
@@ -95,8 +96,8 @@ template <typename T>
 class RejectionFreeVoterModel : public Model<T> {
 public:
     // Default regime thresholds on rho (see above).
-    static constexpr double ENTER_JUMP_BELOW = 0.03;
-    static constexpr double LEAVE_JUMP_ABOVE = 0.045;
+    static constexpr double ENTER_JUMP_BELOW = 0.05;
+    static constexpr double LEAVE_JUMP_ABOVE = 0.075;
 
     RejectionFreeVoterModel(std::unique_ptr<BaseGraph<T>> graph, std::mt19937* rng,
                             bool track_active_links = true)

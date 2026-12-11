@@ -10,8 +10,9 @@ the rf-voter is faster). Then, per system, the break-even of the jump regime: wh
 voter / rf-jump crosses 1 going up in rho, by linear interpolation between bin centres; and
 the smallest voter / rf-direct ratio over bins with at least MIN_SWEEPS voter sweeps (the
 direct regime must not be slower). Finally the constants that the rule used for
-RejectionFreeVoterModel suggests: LEAVE_JUMP_ABOVE = the smallest break-even rounded to the
-nearest 0.005, ENTER_JUMP_BELOW = 0.7 x that, rounded to the nearest 0.005.
+RejectionFreeVoterModel suggests: LEAVE_JUMP_ABOVE = the smallest break-even rounded DOWN to a
+multiple of 0.005 (never above the break-even, so the jump regime never runs where it is slower),
+ENTER_JUMP_BELOW = 0.7 x that, rounded to the nearest 0.005 (and never above LEAVE_JUMP_ABOVE).
 """
 from __future__ import annotations
 
@@ -65,6 +66,12 @@ def round_to(x: float, step: float = 0.005) -> float:
     return round(round(x / step) * step, 6)
 
 
+def floor_to(x: float, step: float = 0.005) -> float:
+    """x rounded down to a multiple of step (a value already on the grid, up to floating-point
+    error, stays where it is)."""
+    return round(np.floor(x / step + 1e-9) * step, 6)
+
+
 def main(paths: list[str]) -> int:
     if not paths:
         print(__doc__)
@@ -100,8 +107,8 @@ def main(paths: list[str]) -> int:
               f"with >= {MIN_SWEEPS} voter sweeps = {worst:.3f}")
     finite = [be for _, be, _ in found if np.isfinite(be)]
     if finite:
-        leave = round_to(min(finite))
-        enter = round_to(0.7 * leave)
+        leave = floor_to(min(finite))
+        enter = min(round_to(0.7 * leave), leave)
         print(f"smallest break-even {min(finite):.4f}: suggests LEAVE_JUMP_ABOVE = {leave:g}, "
               f"ENTER_JUMP_BELOW = {enter:g} (include/RejectionFreeVoterModel.hpp; keep "
               "validation/timing.py's LEAVE_JUMP / ENTER_JUMP equal to them)")

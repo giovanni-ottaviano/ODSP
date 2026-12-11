@@ -35,7 +35,7 @@
 namespace {
 
 // rho bins: those of validation/timing.py's full speed-up plan.
-const std::vector<double> EDGES = {0.0, 0.005, 0.01, 0.015, 0.02, 0.03, 0.035, 0.05, 0.07, 0.1,
+const std::vector<double> EDGES = {0.0, 0.005, 0.01, 0.015, 0.02, 0.03, 0.045, 0.05, 0.07, 0.1,
                                    0.15, 0.2, 0.25, 0.3, 0.4, 1.0};
 
 // Time every sweep of one model and print its per-bin totals. The initial state comes from

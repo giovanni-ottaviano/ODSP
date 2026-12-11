@@ -36,8 +36,8 @@
 //
 // The regime follows the active-link density rho = active / total half-edges,
 // with hysteresis so the O(N k) rebuild happens rarely: the jump regime is
-// entered when rho < ENTER_JUMP_BELOW (0.035) and left when rho >
-// LEAVE_JUMP_ABOVE (0.05); set_jump_thresholds() overrides them. The rule
+// entered when rho < ENTER_JUMP_BELOW (0.03) and left when rho >
+// LEAVE_JUMP_ABOVE (0.045); set_jump_thresholds() overrides them. The rule
 // depends only on the current state, so switching is exact too. It is tested
 // on entry to a batch of updates and after each change of state, as an integer
 // comparison with thresholds precomputed as half-edge counts. On regular
@@ -67,14 +67,16 @@
 // how far below 0.005 the run goes: down to rho = 10^-5, two walls, on the 1D
 // ring of 2x10^5 sites). Above it, it is slower: ~1.8-2.6x at rho = 0.1-0.2
 // and ~3.5-4.4x at 0.3-0.4. Hence the thresholds, set by the rule "smallest
-// measured break-even, never slower": leave above 0.05 (the 3D break-even),
-// enter below 0.035 (~0.7 x leave), so that a rebuild (about one sweep of the
+// measured break-even, never slower": leave above 0.045 (the 3D break-even,
+// ~0.049 by linear interpolation between bin centres, rounded down to a
+// multiple of 0.005 as benchmarks/rfvoter_breakeven.py does), enter below
+// 0.03 (0.7 x leave, rounded to 0.005), so that a rebuild (about one sweep of the
 // plain model) pays for itself. They are conservative, calibrated on the
 // machine where the jump regime was relatively costliest: on another machine
 // the break-even may be higher (on the cluster that produced the published
 // timings, a Xeon E5-2643 v4, the old jump regime -- 3-4 neighbour scans per
 // flip, against one now -- already beat the voter at rho = 0.05-0.1), so
-// there the defaults give away some speed between 0.035 and the local
+// there the defaults give away some speed between 0.03 and the local
 // break-even. To retune, run the benchmark on the target machine and change
 // the two constants below (validation/README.md, "rf-voter speed-up").
 //
@@ -93,8 +95,8 @@ template <typename T>
 class RejectionFreeVoterModel : public Model<T> {
 public:
     // Default regime thresholds on rho (see above).
-    static constexpr double ENTER_JUMP_BELOW = 0.035;
-    static constexpr double LEAVE_JUMP_ABOVE = 0.05;
+    static constexpr double ENTER_JUMP_BELOW = 0.03;
+    static constexpr double LEAVE_JUMP_ABOVE = 0.045;
 
     RejectionFreeVoterModel(std::unique_ptr<BaseGraph<T>> graph, std::mt19937* rng,
                             bool track_active_links = true)

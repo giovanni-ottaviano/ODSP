@@ -201,7 +201,7 @@ TEST_CASE(voter_update_schemes_conserve_their_weighted_magnetization) {
 
 TEST_CASE(rejection_free_voter_forced_jump_star_exit_probability) {
     // As above, with the rf-voter forced into its jump regime: with the default
-    // thresholds the star never enters it (rho < 0.035 only at consensus), so
+    // thresholds the star never enters it (rho < ENTER_JUMP_BELOW only at consensus), so
     // only this variant tests the jump regime's node weights a_i / k_i on
     // unequal degrees (weights a_i would pick the hub too often and bias it).
     const std::size_t n = 10;

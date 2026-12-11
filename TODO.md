@@ -283,8 +283,8 @@ CPU-h estimated). Next: the hysteresis / annealing protocol above (first-order
 transitions). Open items found along the way:
 
 - ~~**rf-voter performance (S–M).**~~ Done 2026-12-10: the direct regime is the plain
-  voter (same draws, no bookkeeping), the jump regime is entered below rho = 0.035 and
-  left above 0.05 (break-even benchmark on 1D/2D/3D lattices; header comment updated).
+  voter (same draws, no bookkeeping), the jump regime is entered below rho = 0.03 and
+  left above 0.045 (break-even benchmark on 1D/2D/3D lattices; header comment updated).
   Rerun the timing stage on the cluster to replace the published speed-up (measured at
   48997bb), and the rfvoter check, since the random stream after a switch changed.
 - ~~**`length` observable bias (S).**~~ Done 2026-12-08: ensemble time series

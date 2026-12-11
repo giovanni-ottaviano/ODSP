@@ -354,7 +354,7 @@ laptop core (Intel Core Ultra 7 265H): ~4 min of throughput and ~2.5 min of spee
   are sampled per row. `absorbed` rows (open markers in the figure) also time sweeps of the
   absorbed state: at 64² majority rule, Sznajd, Deffuant and HK end absorbed or converged, so
   quote the 1000² rows as active-state throughputs. Both rf-voter rows time its direct regime
-  only: at 64² its 3000 sweeps end before ρ first falls below 0.035 (seed 1: at sweep 3304),
+  only: at 64² its 3000 sweeps end before ρ first falls below 0.03 (seed 1: in sweep 3396),
   so with the same seed it follows the voter row's trajectory exactly and the two rows compare
   the cost of the same updates; at 1000² ρ stays above 0.2. Neither row times the jump regime
   (the speed-up below does). For the paper quote 2 significant figures with the range over
@@ -379,17 +379,18 @@ laptop core (Intel Core Ultra 7 265H): ~4 min of throughput and ~2.5 min of spee
   per seed and get no `speedup_err`: quote them as an order of magnitude). A first local run
   on a laptop had given ~30% (0.77) and ~2x (0.45). Since the fix the direct regime draws
   exactly as the voter and costs 0–10% less per sweep in 1D/2D and 0–14% in 3D, more as
-  ρ → 0 (~19% in 2D, ~27% in 3D), and the jump regime is entered below ρ = 0.035 and left
-  above ρ = 0.05: expect speed-up ≈ 1 (direct regime) down to ρ ≈ 0.035, where the jump
+  ρ → 0 (~19% in 2D, ~27% in 3D), and the jump regime is entered below ρ = 0.03 and left
+  above ρ = 0.045: expect speed-up ≈ 1 (direct regime) down to ρ ≈ 0.03, where the jump
   regime starts on the descent, and jump-regime gains below it; the timing stage must be rerun
   on the cluster to replace these numbers. `results/timing_runs/` keeps each run's windows.
-  - *Thresholds.* `ENTER_JUMP_BELOW` = 0.035 and `LEAVE_JUMP_ABOVE` = 0.05
+  - *Thresholds.* `ENTER_JUMP_BELOW` = 0.03 and `LEAVE_JUMP_ABOVE` = 0.045
     (`include/RejectionFreeVoterModel.hpp`) were calibrated on the laptop above (Intel Core
     Ultra 7 265H, g++ 13.3 `-O2`, 2026-12-11) by the rule "smallest measured break-even, never
     slower": the voter against the rf-voter forced into each regime, coarsening on periodic
     lattices (1D ring of 2×10⁵ sites, 2D 64² and 128², 3D 24³), broke even with the jump regime
-    at ρ ≈ 0.06 in 1D and 2D and ≈ 0.05 in 3D, so leave = 0.05 and enter ≈ 0.7 × leave =
-    0.035. They are conservative: the break-even on the cluster may be higher (in the published
+    at ρ ≈ 0.06 in 1D and 2D and ≈ 0.049 in 3D (linear interpolation between bin centres), so
+    leave = 0.045 (rounded down to a multiple of 0.005) and enter = 0.7 × leave rounded to
+    0.005 = 0.03. They are conservative: the break-even on the cluster may be higher (in the published
     cluster data the old jump regime, with 3–4 neighbour scans per flip against one now, already
     beat the voter at ρ = 0.05–0.1), in which case the rf-voter runs its direct regime, at the
     voter's speed, where it could already gain. To check or retune on a machine, run the
@@ -407,7 +408,8 @@ laptop core (Intel Core Ultra 7 265H): ~4 min of throughput and ~2.5 min of spee
 
     (arguments: dimension, side, seed, cap in seconds per model; the 2D and 3D runs reach
     consensus within the cap, the 1D ring gets below ρ = 0.005). The script prints the per-bin table, each
-    system's break-even and the constants the rule gives. To retune, set the two constants in
+    system's break-even and the constants the rule gives (leave = the smallest break-even
+    rounded down to a multiple of 0.005, enter = 0.7 x leave rounded to 0.005). To retune, set the two constants in
     the header, set `LEAVE_JUMP` / `ENTER_JUMP` in `validation/timing.py` to the same values (a
     test checks they agree), rebuild `bin/odsp`, and rerun the `rfvoter` check and the timing
     stage (the rf-voter's random stream after a switch changes).

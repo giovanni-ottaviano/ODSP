@@ -26,7 +26,8 @@
 //
 // Template-method pattern: advance() calls the virtual _advance_updates(n),
 // whose default runs _single_update() n times. Subclasses read the graph
-// through the const graph() accessor and mutate it ONLY through _apply(),
+// through the const graph() accessor and mutate it ONLY through _apply() (or
+// _apply_counted(), the same with the neighbour counts supplied by the caller),
 // which keeps every observable in sync incrementally -- so no model can
 // silently desynchronise the bookkeeping. A model with a smarter algorithm
 // (e.g. rejection-free, which skips updates that would change nothing) can
@@ -248,6 +249,15 @@ protected:
     long long           neighbour_spin_sum(std::size_t node) const;
     void                _apply(std::size_t node, T new_value);   // the only way to mutate state;
                                                                  // a no-op on frozen nodes
+    // Same effect as _apply(node, new_value), for a caller that already knows
+    // c_old / c_new = the number of node's neighbours holding its current state
+    // / new_value (so the active-link update needs no neighbour scan of its own).
+    void                _apply_counted(std::size_t node, T new_value, std::size_t c_old, std::size_t c_new);
+
+    // Whether the active half-edge count is maintained, and that count
+    // (directed half-edges with disagreeing ends; meaningful only when tracked).
+    bool      _tracks_active_links() const { return _track_active_links; }
+    long long _tracked_active_half_edges() const { return _active_half_edges; }
 
     // Called after the set of frozen nodes changes, for models that cache
     // per-node data depending on it.
@@ -483,15 +493,24 @@ template <typename T>
 void Model<T>::_apply(std::size_t node, T new_value) {
     const T old = _graph->get_state(node);
     if (new_value == old || is_frozen(node)) return;
+    if (_track_active_links)
+        _apply_counted(node, new_value, _graph->count_neighbours_in_state(node, old),
+                       _graph->count_neighbours_in_state(node, new_value));
+    else
+        _apply_counted(node, new_value, 0, 0);   // the counts are only used for tracking
+}
+
+template <typename T>
+void Model<T>::_apply_counted(std::size_t node, T new_value, std::size_t c_old, std::size_t c_new) {
+    const T old = _graph->get_state(node);
+    if (new_value == old || is_frozen(node)) return;
 
     if (_track_active_links) {
         // Edge (node, j) is active iff state(j) != state(node). Moving node from
         // `old` to `new_value` activates its edges to neighbours holding `old`
-        // and deactivates those to neighbours holding `new_value`; each edge
-        // counts as two half-edges.
-        const long long c_old = static_cast<long long>(_graph->count_neighbours_in_state(node, old));
-        const long long c_new = static_cast<long long>(_graph->count_neighbours_in_state(node, new_value));
-        _active_half_edges += 2 * (c_old - c_new);
+        // (c_old of them) and deactivates those to neighbours holding
+        // `new_value` (c_new); each edge counts as two half-edges.
+        _active_half_edges += 2 * (static_cast<long long>(c_old) - static_cast<long long>(c_new));
     }
 
     const double ds = static_cast<double>(new_value) - static_cast<double>(old);

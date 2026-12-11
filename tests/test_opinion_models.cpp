@@ -96,14 +96,15 @@ TEST_CASE(frozen_set_can_be_changed) {
 }
 
 TEST_CASE(rejection_free_voter_rates_exclude_zealots) {
-    // A ring coarsens until few links are active, which drives the model into
-    // its jump regime, where frozen nodes must carry zero rate. Its internal
-    // total must match a recount (frozen nodes excluded) at every sweep.
+    // A ring coarsens until few links are active (rho below
+    // RejectionFreeVoterModel::ENTER_JUMP_BELOW), which drives the model into
+    // its jump regime, where frozen nodes must carry zero rate. Its total
+    // must match a recount (frozen nodes excluded) at every sweep.
     std::mt19937 rng(6);
     RejectionFreeVoterModel<int> m(lattice({200}, 0.5, rng), &rng);
     m.set_frozen(std::vector<std::size_t>{0, 100});
     const int z0 = m.get_graph().get_state(0), z1 = m.get_graph().get_state(100);
-    double lowest = 1.0;
+    bool jumped = false;
     for (int sweep = 0; sweep < 3000; ++sweep) {
         m.advance(1, true, false);
         const BaseGraph<int>& g = m.get_graph();
@@ -112,9 +113,9 @@ TEST_CASE(rejection_free_voter_rates_exclude_zealots) {
             if (!m.is_frozen(i))
                 W += static_cast<double>(g.degree(i) - g.count_neighbours_in_state(i, g.get_state(i))) / g.degree(i);
         CHECK_NEAR(m.effective_update_probability(), W / g.size(), 1e-9);
-        lowest = std::min(lowest, m.effective_update_probability());
+        jumped = jumped || m.in_jump_regime();
     }
-    CHECK(lowest < 0.05);   // the jump regime (below 0.1) was really exercised
+    CHECK(jumped);   // the jump regime was really exercised
     CHECK(m.get_graph().get_state(0) == z0 && m.get_graph().get_state(100) == z1);
 }
 

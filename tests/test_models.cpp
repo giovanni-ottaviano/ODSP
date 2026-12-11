@@ -314,3 +314,221 @@ TEST_CASE(rejection_free_voter_counts_time_like_the_plain_model) {
     CHECK(m.get_mc_steps() == sweeps + 10);
     CHECK(m.get_graph().states() == frozen);
 }
+
+namespace {
+
+using RFVoter = RejectionFreeVoterModel<int>;
+
+// Active-link density as a ratio of the integer counts (the model's regime
+// test compares the same ratio with its thresholds).
+double rho_of(const Model<int>& m) {
+    return static_cast<double>(m.get_active_links()) / static_cast<double>(m.get_edge_count());
+}
+
+// W / N recomputed from scratch with frozen nodes excluded (they never change).
+double effective_probability_without_frozen(const Model<int>& m) {
+    const BaseGraph<int>& g = m.get_graph();
+    double W = 0.0;
+    for (std::size_t i = 0; i < g.size(); ++i) {
+        const std::size_t k = g.degree(i);
+        if (k == 0 || m.is_frozen(i)) continue;
+        W += static_cast<double>(k - g.count_neighbours_in_state(i, g.get_state(i))) / static_cast<double>(k);
+    }
+    return W / static_cast<double>(g.size());
+}
+
+// Single updates until consensus or max_updates. The regime after each update
+// must follow from rho before it: enter the jump regime only below `enter`,
+// leave it only above `leave`, never change in between. Right after entering,
+// the rebuilt rates must match a recount. Returns {entries, exits}.
+std::pair<int, int> check_regime_switches(RFVoter& m, double enter, double leave, long long max_updates) {
+    int entries = 0, exits = 0;
+    bool jumping = m.in_jump_regime();
+    for (long long u = 0; u < max_updates && !m.is_consensus_reached(); ++u) {
+        const double rho = rho_of(m);
+        m.advance(1, /*use_mc_steps=*/false, /*stop_when_absorbed=*/false);
+        const bool now = m.in_jump_regime();
+        if (!jumping && now) {
+            ++entries;
+            CHECK(rho < enter);
+            CHECK_NEAR(m.effective_update_probability(), effective_probability(m.get_graph()), 1e-12);
+        }
+        if (jumping && !now) {
+            ++exits;
+            CHECK(rho > leave);
+        }
+        if (rho >= enter && rho <= leave) CHECK(now == jumping);
+        jumping = now;
+    }
+    return {entries, exits};
+}
+
+} // namespace
+
+TEST_CASE(rejection_free_voter_jump_regime_bookkeeping_on_irregular_graphs) {
+    // Forced into the jump regime (thresholds above 1), so the per-node 1/k_j
+    // weights, the a_j updates and the sum tree run on graphs with unequal
+    // degrees: a random graph (with two opposing zealots added mid-run, which
+    // also keeps it from reaching consensus) and a star. After every sweep the
+    // bookkeeping and W/N must match a recount.
+    std::mt19937 rng(53);
+    RFVoter net(make_random_graph(50, 30, 0.4, rng), &rng);
+    RFVoter star(std::make_unique<AdjacencyGraph<int>>(create_random_lattice(11, 0.5, rng), star_edges(10)), &rng);
+    for (RFVoter* m : {&net, &star}) {
+        m->set_jump_thresholds(2.0, 2.0);
+        std::vector<std::size_t> zealots;
+        std::vector<int> zealot_states;
+        int sweeps_with_change = 0;
+        for (int s = 0; s < 60; ++s) {
+            const BaseGraph<int>& g = m->get_graph();
+            if (m == &net && s == 10) {
+                CHECK(!m->is_consensus_reached());   // both opinions still present to freeze
+                for (int value : {1, -1})
+                    for (std::size_t i = 0; i < g.size(); ++i)
+                        if (g.get_state(i) == value) { zealots.push_back(i); zealot_states.push_back(value); break; }
+                m->set_frozen(zealots);
+                CHECK_NEAR(m->effective_update_probability(), effective_probability_without_frozen(*m), 1e-12);
+            }
+            const std::vector<int> before = g.states();
+            check_bookkeeping(*m, 1);
+            CHECK(m->in_jump_regime());
+            CHECK_NEAR(m->effective_update_probability(), effective_probability_without_frozen(*m), 1e-12);
+            if (g.states() != before) ++sweeps_with_change;
+            for (std::size_t z = 0; z < zealots.size(); ++z) CHECK(g.get_state(zealots[z]) == zealot_states[z]);
+        }
+        if (m == &net) CHECK(zealots.size() == 2);
+        CHECK(sweeps_with_change >= (m == &net ? 50 : 1));   // flips really happened (net: also after freezing)
+    }
+}
+
+TEST_CASE(rejection_free_voter_direct_regime_draws_like_the_voter) {
+    // While rho stays above the entry threshold the rf-voter IS the plain
+    // voter: same draws from the same seed, so the same trajectory (with and
+    // without zealots, whose refused updates must consume the same draws).
+    const std::vector<int> dims{32, 32};
+    for (bool zealots : {false, true}) {
+        std::mt19937 init(61);
+        const std::vector<int> states = create_random_lattice(32 * 32, 0.5, init);
+        std::mt19937 rng_voter(62), rng_rf(62);
+        VoterModel<int> voter(std::make_unique<RegularLattice<int>>(states, dims), &rng_voter);
+        RFVoter rf(std::make_unique<RegularLattice<int>>(states, dims), &rng_rf);
+        if (zealots) {
+            const std::vector<std::size_t> z{0, 100, 517};
+            voter.set_frozen(z);
+            rf.set_frozen(z);
+        }
+        for (long long u = 0; u < 50LL * 32 * 32; ++u) {
+            CHECK(rho_of(rf) >= RFVoter::ENTER_JUMP_BELOW);
+            voter.advance(1, /*use_mc_steps=*/false, /*stop_when_absorbed=*/false);
+            rf.advance(1, false, false);
+            CHECK(!rf.in_jump_regime());
+            CHECK(rf.get_graph().states() == voter.get_graph().states());
+        }
+    }
+}
+
+TEST_CASE(rejection_free_voter_switches_at_its_thresholds) {
+    // A ring coarsens into the jump regime (its domain walls never multiply,
+    // so it never leaves it).
+    std::mt19937 rng(71);
+    RFVoter ring(make_lattice({400}, 0.5, rng), &rng);
+    const auto [entries, exits] = check_regime_switches(ring, RFVoter::ENTER_JUMP_BELOW, RFVoter::LEAVE_JUMP_ABOVE,
+                                                        2000000);
+    CHECK(entries >= 1);
+    CHECK(exits == 0);
+
+    // On a small square lattice rho fluctuates enough to cross a band of
+    // custom thresholds both ways.
+    const double enter = 0.15, leave = 0.2;
+    RFVoter square(make_lattice({12, 12}, 0.5, rng), &rng);
+    square.set_jump_thresholds(enter, leave);
+    const auto [square_entries, square_exits] = check_regime_switches(square, enter, leave, 4000000);
+    CHECK(square_entries >= 1);
+    CHECK(square_exits >= 1);
+}
+
+TEST_CASE(rejection_free_voter_trajectory_ignores_active_link_tracking) {
+    // With tracking off the model keeps its own active half-edge count for the
+    // regime test, so the trajectory is the same in both regimes.
+    const std::vector<int> dims{300};
+    std::mt19937 init(63);
+    const std::vector<int> states = create_random_lattice(300, 0.5, init);
+    std::mt19937 rng_on(64), rng_off(64);
+    RFVoter on (std::make_unique<RegularLattice<int>>(states, dims), &rng_on,  /*track_active_links=*/true);
+    RFVoter off(std::make_unique<RegularLattice<int>>(states, dims), &rng_off, /*track_active_links=*/false);
+    bool saw_direct = false, saw_jump = false;
+    for (int s = 0; s < 3000; ++s) {
+        on.advance(1, /*use_mc_steps=*/true, /*stop_when_absorbed=*/false);
+        off.advance(1, true, false);
+        CHECK(on.get_graph().states() == off.get_graph().states());
+        CHECK(on.in_jump_regime() == off.in_jump_regime());
+        (on.in_jump_regime() ? saw_jump : saw_direct) = true;
+    }
+    CHECK(saw_direct && saw_jump);
+}
+
+TEST_CASE(rejection_free_voter_forced_regimes) {
+    std::mt19937 rng(65);
+    RFVoter never(make_lattice({100}, 0.5, rng), &rng);
+    never.set_jump_thresholds(0.0, 0.0);
+    for (int s = 0; s < 500; ++s) {
+        never.advance(1, /*use_mc_steps=*/true, /*stop_when_absorbed=*/false);
+        CHECK(!never.in_jump_regime());
+    }
+
+    RFVoter always(make_lattice({100}, 0.5, rng), &rng);
+    always.set_jump_thresholds(2.0, 2.0);
+    always.advance(1, /*use_mc_steps=*/false, false);
+    CHECK(always.in_jump_regime());
+    for (int s = 0; s < 50; ++s) {
+        always.advance(1, true, false);
+        CHECK(always.in_jump_regime());
+        CHECK_NEAR(always.effective_update_probability(), effective_probability(always.get_graph()), 1e-12);
+    }
+
+    CHECK_THROWS_AS(always.set_jump_thresholds(0.1, 0.05), std::invalid_argument);
+    CHECK_THROWS_AS(always.set_jump_thresholds(-0.1, 0.2), std::invalid_argument);
+}
+
+TEST_CASE(rejection_free_voter_zealots_change_in_both_regimes) {
+    // 200 sweeps after set_frozen: the rates exclude the zealots, which keep
+    // their opinions. Returns whether the jump regime was seen.
+    auto run_with_zealots = [](RFVoter& m) {
+        const int z5 = m.get_graph().get_state(5), z50 = m.get_graph().get_state(50);
+        bool jumped = false;
+        for (int s = 0; s < 200; ++s) {
+            m.advance(1, /*use_mc_steps=*/true, /*stop_when_absorbed=*/false);
+            CHECK_NEAR(m.effective_update_probability(), effective_probability_without_frozen(m), 1e-9);
+            CHECK(m.get_graph().get_state(5) == z5 && m.get_graph().get_state(50) == z50);
+            jumped = jumped || m.in_jump_regime();
+        }
+        return jumped;
+    };
+    const std::vector<std::size_t> zealots{5, 50};
+
+    // Zealots set while jumping: the rates are rebuilt at once.
+    std::mt19937 rng(66);
+    RFVoter jumping(make_lattice({200}, 0.5, rng), &rng);
+    for (int s = 0; s < 100000 && !jumping.in_jump_regime(); ++s) jumping.advance(1, true, false);
+    CHECK(jumping.in_jump_regime());
+    jumping.set_frozen(zealots);
+    CHECK(run_with_zealots(jumping));
+
+    // Zealots set in the direct regime (held there by the thresholds until rho
+    // is low): entering the jump regime must build rates without them.
+    RFVoter direct(make_lattice({200}, 0.5, rng), &rng);
+    direct.set_jump_thresholds(0.0, 0.0);
+    for (int s = 0; s < 100000 && rho_of(direct) >= RFVoter::ENTER_JUMP_BELOW; ++s) direct.advance(1, true, false);
+    CHECK(rho_of(direct) < RFVoter::ENTER_JUMP_BELOW && !direct.in_jump_regime());
+    direct.set_frozen(zealots);
+    direct.set_jump_thresholds(RFVoter::ENTER_JUMP_BELOW, RFVoter::LEAVE_JUMP_ABOVE);
+    CHECK(run_with_zealots(direct));
+}
+
+TEST_CASE(rejection_free_voter_without_edges) {
+    std::mt19937 rng(67);
+    RFVoter m(std::make_unique<AdjacencyGraph<int>>(std::vector<int>{1, -1, 1}, EdgeList{}), &rng);
+    m.advance(10, /*use_mc_steps=*/true, /*stop_when_absorbed=*/false);
+    CHECK(m.get_mc_steps() == 10);
+    CHECK(m.effective_update_probability() == 0.0);
+}

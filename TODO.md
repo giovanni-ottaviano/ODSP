@@ -282,16 +282,11 @@ small scale locally (~45 min at 10 threads), full scale as SLURM arrays (~3700
 CPU-h estimated). Next: the hysteresis / annealing protocol above (first-order
 transitions). Open items found along the way:
 
-- **rf-voter performance (S–M).** Measured in the timing stage (Task 12): the
-  rejection-free voter is slower than the plain voter for rho >~ 0.05, for two
-  reasons: its direct regime costs ~25-30% more per sweep (extra bookkeeping),
-  and its jump regime is entered when rho first dips below 0.1 within a sweep
-  and then held by the hysteresis (p 0.1 / 0.2 in
-  `RejectionFreeVoterModel.hpp`, whose comment says otherwise) at ~2.2x the
-  voter's cost on the 2D plateau. Possible fixes: switch to jumps only below
-  rho ~ 0.03-0.05, merge the `_flip` loop into `_apply`, precompute
-  threshold x N, fix the header comment. A fix changes the rf-voter's random
-  stream after a switch: rerun the rfvoter check and the timing stage after it.
+- ~~**rf-voter performance (S–M).**~~ Done 2026-12-10: the direct regime is the plain
+  voter (same draws, no bookkeeping), the jump regime is entered below rho = 0.035 and
+  left above 0.05 (break-even benchmark on 1D/2D/3D lattices; header comment updated).
+  Rerun the timing stage on the cluster to replace the published speed-up (measured at
+  48997bb), and the rfvoter check, since the random stream after a switch changed.
 - ~~**`length` observable bias (S).**~~ Done 2026-12-08: ensemble time series
   and `--correlation` curves use the ensemble-centred G(r) =
   (<P_same(r)> - sum_k <p_k>^2) / (1 - sum_k <p_k>^2) (Pearson about the

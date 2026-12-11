@@ -36,25 +36,55 @@
 //
 // The regime follows the active-link density rho = active / total half-edges,
 // with hysteresis so the O(N k) rebuild happens rarely: the jump regime is
-// entered when rho < ENTER_JUMP_BELOW and left when rho > LEAVE_JUMP_ABOVE
-// (set_jump_thresholds() overrides them). The rule depends only on the
-// current state, so switching is exact too. It is tested on entry to a batch
-// of updates and after each change of state, as an integer comparison with
-// thresholds precomputed as half-edge counts. On regular graphs W = rho N, so
-// rho is p; on other graphs rho is a proxy for p (frozen nodes count too).
-// The trajectory does not depend on track_active_links: with tracking off the
-// model keeps its own active half-edge count for this test.
+// entered when rho < ENTER_JUMP_BELOW (0.035) and left when rho >
+// LEAVE_JUMP_ABOVE (0.05); set_jump_thresholds() overrides them. The rule
+// depends only on the current state, so switching is exact too. It is tested
+// on entry to a batch of updates and after each change of state, as an integer
+// comparison with thresholds precomputed as half-edge counts. On regular
+// graphs without zealots W = rho N, so rho is p; otherwise rho is a proxy for p
+// (W excludes frozen nodes, rho counts them). The trajectory does not depend
+// on track_active_links: with tracking off the model keeps its own active
+// half-edge count for this test, which costs the direct regime two neighbour
+// scans per flip (O(k) per flip, not per attempt).
 //
 // Trajectories have exactly the statistics of VoterModel with VoterUpdate::Node,
 // in the same time units (the tests check consensus times and exit
 // probabilities against exact results and against the plain model).
 //
+// Speed. The thresholds come from a break-even benchmark on periodic lattices
+// (1D ring, 2D square, 3D cubic) coarsening from a random +-1 state, seconds
+// per sweep binned by rho, against the plain voter (benchmarks/
+// rfvoter_breakeven.cpp; run on a laptop, Intel Core Ultra 7 265H, g++ 13.3
+// -O2, 2026-12-11). The direct regime draws as the voter does and is never
+// slower beyond noise: per sweep it is 0-10% cheaper in 1D/2D and 0-14% in 3D
+// (24^3), more as rho -> 0 (~19% in 2D, ~27% in 3D; cause not measured,
+// plausibly the voter's virtual per-attempt dispatch against this class's
+// inlined loop). The jump regime, forced at every rho, breaks even with the
+// voter at rho ~ 0.06 in 1D and 2D and ~0.05 in 3D; below it, it is faster by
+// a factor ~1.2-1.6 at rho = 0.03-0.05, ~1.8-3 at 0.02-0.03 (3D lowest),
+// ~2.7-4 at 0.015-0.02, ~4-4.7 at 0.01-0.015 and 5-9 at 0.005-0.01; at
+// rho < 0.005 by ~20 in 2D and 3D but ~100 in 1D (that bin's gain grows with
+// how far below 0.005 the run goes: down to rho = 10^-5, two walls, on the 1D
+// ring of 2x10^5 sites). Above it, it is slower: ~1.8-2.6x at rho = 0.1-0.2
+// and ~3.5-4.4x at 0.3-0.4. Hence the thresholds, set by the rule "smallest
+// measured break-even, never slower": leave above 0.05 (the 3D break-even),
+// enter below 0.035 (~0.7 x leave), so that a rebuild (about one sweep of the
+// plain model) pays for itself. They are conservative, calibrated on the
+// machine where the jump regime was relatively costliest: on another machine
+// the break-even may be higher (on the cluster that produced the published
+// timings, a Xeon E5-2643 v4, the old jump regime -- 3-4 neighbour scans per
+// flip, against one now -- already beat the voter at rho = 0.05-0.1), so
+// there the defaults give away some speed between 0.035 and the local
+// break-even. To retune, run the benchmark on the target machine and change
+// the two constants below (validation/README.md, "rf-voter speed-up").
+//
 // When it pays off: wherever rho gets small -- 1D and quasi-1D systems, and the
 // late, nearly ordered stage of any run. On 2D/3D lattices rho stays around
 // 0.1-0.3 for most of the run (it decays only logarithmically in 2D and
-// plateaus in 3D), so this class runs in its direct regime there, as the plain
-// model. On a complete graph (k = N - 1) a jump-regime flip costs O(N): use
-// VoterModel, which is O(1) there.
+// plateaus in 3D), so this class runs in its direct regime there, at the
+// plain model's speed, and gains only at the end. On a complete graph (k = N - 1)
+// a jump-regime flip costs O(N log N) (each of the N - 1 neighbours changes its
+// a_j and each tree update is O(log N)): use VoterModel, which is O(1) there.
 //
 // Zealots (Model::set_frozen) are supported: a frozen node has weight 0 in the
 // jump regime, so it is never chosen to change, but it still influences its
@@ -63,8 +93,8 @@ template <typename T>
 class RejectionFreeVoterModel : public Model<T> {
 public:
     // Default regime thresholds on rho (see above).
-    static constexpr double ENTER_JUMP_BELOW = 0.05;
-    static constexpr double LEAVE_JUMP_ABOVE = 0.08;
+    static constexpr double ENTER_JUMP_BELOW = 0.035;
+    static constexpr double LEAVE_JUMP_ABOVE = 0.05;
 
     RejectionFreeVoterModel(std::unique_ptr<BaseGraph<T>> graph, std::mt19937* rng,
                             bool track_active_links = true)

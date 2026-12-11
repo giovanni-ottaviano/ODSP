@@ -299,7 +299,11 @@ def write_timing(root: Path) -> None:
     speed_header = THROUGHPUT_HEADER + [
         "# rf-voter against voter: coarsening from a random +/-1 state on a periodic 128x128 "
         "lattice to consensus (at most 400000 sweeps), seeds 1, 2, 3, 4, 5, one run per model "
-        "and seed"]
+        "and seed",
+        "# regime: the rf-voter's sampler in the window (direct until the first sweep where its "
+        "rho differs from the voter's with the same seed, jump after it, unknown from a sweep "
+        "ending above 0.05 minus 3 rms sweep-to-sweep steps of rho until a sweep ends below "
+        "0.035); windows per rf-voter label: {'direct': 1} (mixed and unknown are left out)"]
 
     def srow(regime, lo, hi, s, err, seeds):
         row = {k: "0" for k in SPEEDUP_COLUMNS}
@@ -576,6 +580,23 @@ def test_timing_tables(generated):
     (nan_row,) = [r for r in rows if "0.005, 0.01" in r]
     assert "--" in nan_row.split("&")[2]
     assert "128" in speed and "5 seeds" in speed
+    # the caption describes both regimes as they are (the direct regime keeps no bookkeeping)
+    # and gives the thresholds the CSV's run used
+    assert "bookkeeping" not in speed and "drawn as the voter's" in speed
+    assert r"entered when $\rho$ falls below 0.035 and left when it exceeds 0.05" in speed
+
+
+def test_speedup_caption_without_regime_line(tmp_path):
+    """A speed-up CSV whose preamble has no regime line (or another wording) gets the caption
+    without thresholds, rather than wrong ones."""
+    path = tmp_path / "timing_speedup.csv"
+    row = {k: "1" for k in SPEEDUP_COLUMNS}
+    row.update(regime="jump", rho_lo="0", rho_hi="0.005", speedup="20", speedup_err="nan")
+    _write_csv(path, ["# rf-voter against voter: on a periodic 64x64 lattice"],
+               SPEEDUP_COLUMNS, [row])
+    speed = paper.speedup_table(path, "small")
+    assert "drawn as the voter's" in speed and "falls below" not in speed
+    assert_balanced(speed)
 
 
 def test_missing_timing_is_skipped_with_a_note(tmp_path):

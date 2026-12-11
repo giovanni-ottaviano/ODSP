@@ -348,15 +348,17 @@ laptop core (Intel Core Ultra 7 265H): ~4 min of throughput and ~2.5 min of spee
   large row is at N = 10⁴: an ordered sweep of the complete graph costs O(N²); both its rows
   time the converged state). Each timing is wall(n + 1 sweeps) − wall(1 sweep), which removes
   start-up, with n chosen for ~2–3 s; every row is timed once, then every row again (3 rounds;
-  9 and 5 for the short 64² voter and rf-voter rows), so a slow period shows up in the range
+  9 for the short 64² voter and rf-voter rows), so a slow period shows up in the range
   (`seconds_min`, `seconds_max`) instead of shifting one row. `cpu_seconds` is the child's CPU
   time (equal to the wall time when nothing else competes), `load_1min` and `steal_seconds`
   are sampled per row. `absorbed` rows (open markers in the figure) also time sweeps of the
   absorbed state: at 64² majority rule, Sznajd, Deffuant and HK end absorbed or converged, so
-  quote the 1000² rows as active-state throughputs. The rf-voter's two rows are not a size
-  comparison: at 64² the run spans its direct and jump regimes, at 1000² it is in the direct
-  regime only. For the paper quote 2 significant figures with the range over the repeats
-  (column `quote`); the CSV keeps full precision.
+  quote the 1000² rows as active-state throughputs. Both rf-voter rows time its direct regime
+  only: at 64² its 3000 sweeps end before ρ first falls below 0.035 (seed 1: at sweep 3304),
+  so with the same seed it follows the voter row's trajectory exactly and the two rows compare
+  the cost of the same updates; at 1000² ρ stays above 0.2. Neither row times the jump regime
+  (the speed-up below does). For the paper quote 2 significant figures with the range over
+  the repeats (column `quote`); the CSV keeps full precision.
 - **rf-voter speed-up**, `results/timing_speedup.csv`: the voter and the rejection-free voter
   coarsening from a random state to consensus on a 128² lattice (5 seeds), timed in windows of
   ~370 sweeps within each run (a thread polls the size of its time series file, which grows by
@@ -366,13 +368,49 @@ laptop core (Intel Core Ultra 7 265H): ~4 min of throughput and ~2.5 min of spee
   over the rf-voter's in each bin, with a cluster-bootstrap error over seeds (`speedup_err`;
   none with fewer than 5 windows or 2 seeds in the bin), the
   range over seeds and the share of the time spent recording ρ (`record_share`, which biases
-  the lowest bins low). On the machine above the rf-voter is slower than the voter for
-  ρ ≳ 0.05, for two reasons: its direct regime takes ~30% more time per sweep than the voter
-  (bookkeeping; speed-up ≈ 0.77), and its jump regime, entered when ρ first dips below 0.1 and kept until ρ
-  exceeds 0.2, costs ~2x the voter on the long 2D plateau at ρ ~ 0.1–0.15 (speed-up ≈ 0.45);
-  below ρ ≈ 0.05 it wins, by about an order of magnitude as ρ → 0 just before consensus
-  (5–13 below ρ = 0.01; the lowest windows last only a few ms and come from few seeds, so these
-  bins carry ±30–50% per seed and get no `speedup_err`: quote them as an order of magnitude). `results/timing_runs/` keeps each run's windows.
+  the lowest bins low). The published `timing_speedup.csv` (cluster run, Xeon E5-2643 v4, git
+  48997bb) predates the rf-voter's speed fix (2026-12-10). There the direct regime took
+  ~15% more time per sweep than the voter (speed-up 0.86), and the jump regime, entered when ρ
+  first dipped below 0.1 and kept until ρ exceeded 0.2, was 1.4–1.7x slower than the voter at
+  ρ = 0.1–0.2 (speed-up 0.71 at [0.1, 0.15), 0.60 at [0.15, 0.2)); it was already faster below
+  ρ = 0.1 (1.02 at [0.07, 0.1), 1.4 at [0.05, 0.07), 2.0 at [0.03, 0.05)) and reached ≈ 10 at
+  [0.005, 0.01) and 24 at [0, 0.005) (ranges over seeds 8.8–10.5 and 22.6–40.8 respectively;
+  the lowest windows last only a few ms and come from few seeds, so these bins carry ±30–50%
+  per seed and get no `speedup_err`: quote them as an order of magnitude). A first local run
+  on a laptop had given ~30% (0.77) and ~2x (0.45). Since the fix the direct regime draws
+  exactly as the voter and costs 0–10% less per sweep in 1D/2D and 0–14% in 3D, more as
+  ρ → 0 (~19% in 2D, ~27% in 3D), and the jump regime is entered below ρ = 0.035 and left
+  above ρ = 0.05: expect speed-up ≈ 1 (direct regime) down to ρ ≈ 0.035, where the jump
+  regime starts on the descent, and jump-regime gains below it; the timing stage must be rerun
+  on the cluster to replace these numbers. `results/timing_runs/` keeps each run's windows.
+  - *Thresholds.* `ENTER_JUMP_BELOW` = 0.035 and `LEAVE_JUMP_ABOVE` = 0.05
+    (`include/RejectionFreeVoterModel.hpp`) were calibrated on the laptop above (Intel Core
+    Ultra 7 265H, g++ 13.3 `-O2`, 2026-12-11) by the rule "smallest measured break-even, never
+    slower": the voter against the rf-voter forced into each regime, coarsening on periodic
+    lattices (1D ring of 2×10⁵ sites, 2D 64² and 128², 3D 24³), broke even with the jump regime
+    at ρ ≈ 0.06 in 1D and 2D and ≈ 0.05 in 3D, so leave = 0.05 and enter ≈ 0.7 × leave =
+    0.035. They are conservative: the break-even on the cluster may be higher (in the published
+    cluster data the old jump regime, with 3–4 neighbour scans per flip against one now, already
+    beat the voter at ρ = 0.05–0.1), in which case the rf-voter runs its direct regime, at the
+    voter's speed, where it could already gain. To check or retune on a machine, run the
+    benchmark there, single-threaded and one process at a time on an otherwise idle node
+    (~10 min; a single-core SLURM job on the cluster), from the repository root:
+
+    ```
+    g++ -std=c++17 -Wall -Wextra -pthread -Iinclude -O2 benchmarks/rfvoter_breakeven.cpp -o bin/rfvoter_breakeven
+    mkdir -p benchmarks/results; B=benchmarks/results/breakeven.csv
+    for s in 1 2 3; do bin/rfvoter_breakeven 1 200000 $s 12; done  > $B
+    for s in 1 2 3; do bin/rfvoter_breakeven 2 128 $s 25; done    >> $B
+    for s in 1 2 3 4; do bin/rfvoter_breakeven 3 24 $s 25; done   >> $B
+    python/.venv/bin/python benchmarks/rfvoter_breakeven.py $B
+    ```
+
+    (arguments: dimension, side, seed, cap in seconds per model; the 2D and 3D runs reach
+    consensus within the cap, the 1D ring gets below ρ = 0.005). The script prints the per-bin table, each
+    system's break-even and the constants the rule gives. To retune, set the two constants in
+    the header, set `LEAVE_JUMP` / `ENTER_JUMP` in `validation/timing.py` to the same values (a
+    test checks they agree), rebuild `bin/odsp`, and rerun the `rfvoter` check and the timing
+    stage (the rf-voter's random stream after a switch changes).
 - **Figure** `results/timing.pdf/.png`: updates per second of every row, and the speed-up
   against ρ in each regime.
 
@@ -382,7 +420,7 @@ frequency governor, the date and the 1-minute load average before and after (nea
 an idle machine; the stage's own job adds up to ~1). Timings are stated, not compared with a
 prediction, and never enter `summary.csv`.
 `python -m validation.campaign timing --quick` checks the stage in ~15 s (32² rows, the
-rf-voter's on 64², each sized for ≥ ~0.3 s of timed work and differenced against the fastest of 2
+rf-voter's on 96², each sized for ≥ ~0.3 s of timed work and differenced against the fastest of 2
 start-up runs, so a loaded machine cannot make a timing ≤ 0; its numbers mean nothing).
 
 ## Paper tables

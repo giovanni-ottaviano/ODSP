@@ -27,14 +27,17 @@ OUTER loop (every row once, then every row again, ...), so a slow period of the 
 one repeat of many rows rather than every repeat of one row, and the range over repeats (seconds_min, seconds_max) shows drift; the 1-minute
 load average and the system's steal time (/proc/stat, virtual machines) are sampled per row.
 n is chosen so a timing lasts ~2-3 s at both sizes on the machine the stage was written on
-(Intel Core Ultra 7 265H, virtualised), except the voter (3000 sweeps, ~0.2 s) and rf-voter
-(10000 sweeps, ~1 s) at 64^2, which must stop before consensus (seed 1: after 4352 and 16426
-sweeps) and are repeated more often instead. `absorbed` says whether the timed run ended in an
+(Intel Core Ultra 7 265H, virtualised), except the voter and rf-voter (3000 sweeps, ~0.15-0.2 s
+each) at 64^2, which must stop before consensus (seed 1: after 4352 and 3493 sweeps; the
+rf-voter's was 16426 before its speed fix of 2026-12-10, which changed its random stream) and
+are repeated more often instead. `absorbed` says whether the timed run ended in an
 absorbing state: then the row also times sweeps of that state (at 64^2 majority rule, Sznajd,
 Deffuant and HK end absorbed or converged), so only the 1000^2 rows (HK ordered excepted) are
-active-state throughputs. The rf-voter's two rows are not a size comparison: at 64^2 the run
-spans its direct and jump regimes, at 1000^2 (25 sweeps, rho > 0.2) it is in the direct regime
-only. For the paper, quote 2 significant figures with the range over repeats (`quote`).
+active-state throughputs. Both rf-voter rows time its direct regime only: at 64^2 its 3000
+sweeps end before rho first falls below 0.035 (seed 1: at sweep 3304; rho = 0.064 at sweep
+3000), so with the same seed it follows the voter row's trajectory exactly and the two rows
+compare the cost of the same updates; at 1000^2 (25 sweeps) rho > 0.2. Neither row times the
+jump regime: that is the speed-up's job (below). For the paper, quote 2 significant figures with the range over repeats (`quote`).
 
 Speed-up (timing_speedup.csv): voter and rf-voter coarsening from a random +/-1 state on the
 same periodic L x L lattice (L = 128) with the same seeds, each run to consensus (--stop true,
@@ -54,23 +57,28 @@ the sweeps between two writes is the difference of their stamps, within one cont
 time average of rho over it.
 
 Regimes. The rf-voter has two samplers (include/RejectionFreeVoterModel.hpp): direct plain
-attempts with extra bookkeeping, and jumps to the next effective update, entered when the
-effective-update probability p = W/N falls below 0.1 and left only when it exceeds 0.2. On the
-square lattice W = rho N, so p = rho. Between rho = 0.1 and 0.2 its speed therefore depends on
-history: in a 2D run rho dips below 0.1 for a moment and the jump regime then holds through
-the long plateau at rho ~ 0.1-0.15. Each window is labelled: in the direct regime the rf-voter
-draws its random numbers exactly as the voter does, so with the same seed their time series
-are identical up to the switch; the first sweep at which they differ is the switch (a
-coincidence of rho in two different states could delay it by a sweep or so). Windows before it
-are `direct`, the window across it `mixed`, and windows after it `jump`, except that a sweep
-ending above 0.2 minus a margin (3 rms sweep-to-sweep steps of rho, for excursions within a
-sweep) makes the regime `unknown` (the rf-voter may have gone back to direct) until a sweep
-ends below 0.1, which proves the jump regime again from the next sweep; mixed and unknown
-windows are counted but left out of the table. Measured causes of the rf-voter's slowness at
-large rho: its direct regime takes ~30% more time per sweep than the voter (speed-up 0.77;
-bookkeeping of the disagreeing-neighbour counts on every flip, a W/N division and a regime
-test per attempt), and its jump regime costs ~2x the voter on the plateau; the jump regime
-wins only below rho ~ 0.05.
+attempts, drawn exactly as the voter's (same draws; measured 0-10% cheaper per sweep in 1D/2D
+and 0-14% in 3D, more as rho -> 0: ~19% in 2D, ~27% in 3D), and jumps to the next effective
+update, entered when the active-link density rho falls below 0.035 and left only when it
+exceeds 0.05 (hysteresis, so the O(N k) rebuild on entering is rare). The thresholds come from
+a break-even benchmark on a laptop (benchmarks/rfvoter_breakeven.cpp: voter against the
+rf-voter forced into each regime on 1D, 2D and 3D periodic lattices; the jump regime wins below
+rho ~ 0.05-0.06, the direct regime matches the voter above it); they are conservative, and on a
+machine where the jump regime is relatively cheaper the break-even may be higher. Each window
+is labelled: in the direct regime the rf-voter draws its random numbers exactly as the voter
+does, so with the same seed their time series are identical up to the switch; the first sweep
+at which they differ is the switch (a coincidence of rho in two different states could delay it
+by a sweep or so). Windows before it are `direct`, the window across it `mixed`, and windows
+after it `jump`, except that a sweep ending above the leave threshold minus a margin (3 rms
+sweep-to-sweep steps of rho, for excursions within a sweep) makes the regime `unknown` (the
+rf-voter may have gone back to direct) until a sweep ends below the enter threshold, which
+proves the jump regime again from the next sweep; mixed and unknown windows are counted but
+left out of the table. (The speed-up published before this change, from the cluster run at git
+48997bb with thresholds 0.1 / 0.2 on the effective-update probability, found the old direct
+regime ~15% slower than the voter (speed-up 0.86), the old jump regime 1.4-1.7x slower at rho
+0.1-0.2 (0.71 and 0.60), already faster below rho 0.1 (1.02 at [0.07, 0.1), 1.4 at [0.05,
+0.07)) and ~10x faster at [0.005, 0.01); an earlier run on the laptop above had given ~30% and
+~2x.)
 
 Binning and errors. The windows of all seeds are binned by rho (`edges`), the rf-voter's
 separately per regime, the voter's all together (it has one sampler); in each bin seconds per
@@ -87,7 +95,7 @@ of magnitude with its range. Recording rho and writing its row every sweep costs
 the same time per sweep (measured each run: typically 0.15-0.18 us, 0.09-0.37 us seen; the
 `record_share` column gives its share of the rf-voter's time in each bin), which biases the
 lowest bins' speed-up low by about that share. A cleaner low-rho measurement (restarting from
-saved low-rho states and differencing long runs) is possible below rho = 0.1, where the
+saved low-rho states and differencing long runs) is possible below rho = 0.035, where the
 rf-voter enters the jump regime at once, but is not implemented.
 """
 
@@ -122,8 +130,9 @@ CSV_NAME = "timing.csv"
 SPEEDUP_NAME = "timing_speedup.csv"
 FIGURE_STEM = "timing"
 RUNS_DIR = "timing_runs"            # each speed-up run's windows (with provenance)
-LEAVE_JUMP = 0.2                    # the rf-voter leaves its jump regime above p = 0.2
-ENTER_JUMP = 0.1                    # ... and enters it below p = 0.1
+LEAVE_JUMP = 0.05                   # the rf-voter leaves its jump regime above rho = 0.05
+ENTER_JUMP = 0.035                  # ... and enters it below rho = 0.035 (the C++ defaults:
+                                    # RejectionFreeVoterModel::LEAVE_JUMP_ABOVE / ENTER_JUMP_BELOW)
 REGIMES = ("direct", "jump")        # the regimes tabulated
 THROUGHPUT_TIMEOUT = 900            # seconds; a timing run that takes longer is killed
 SPEEDUP_TIMEOUT = 3600
@@ -203,7 +212,7 @@ class Plan:
 
 
 _FULL_SWEEPS = {   # (model, variant): (timed sweeps at 64^2, at 1000^2)
-    ("voter", "default"): (3000, 40), ("rf-voter", "default"): (10000, 25),
+    ("voter", "default"): (3000, 40), ("rf-voter", "default"): (3000, 25),
     ("noisy-voter", "default"): (30000, 100), ("majority", "default"): (50000, 25),
     ("qvoter", "default"): (20000, 70), ("nonlinear-voter", "default"): (20000, 70),
     ("majority-vote", "default"): (25000, 20), ("ising", "default"): (30000, 24),
@@ -216,19 +225,25 @@ FULL = Plan(
     sweeps={(m, v, L): s[i] for (m, v), s in _FULL_SWEEPS.items() for i, L in enumerate((64, 1000))},
     n_override={("hk", "ordered", 1000): 10_000},
     repeats=3,
-    more_repeats={("voter", "default", 64): 9, ("rf-voter", "default", 64): 5},
+    # the 64^2 voter and rf-voter rows are short (~0.15-0.2 s each): repeated more often
+    more_repeats={("voter", "default", 64): 9, ("rf-voter", "default", 64): 9},
     # 128^2: a voter run reaches consensus after ~4e4 sweeps (~10 s), and rho falls to ~1/L
     # (two straight interfaces) and then to 0 before it does.
     speedup_side=128, speedup_seeds=(1, 2, 3, 4, 5), cap=400_000,
-    edges=(0.0, 0.005, 0.01, 0.015, 0.02, 0.03, 0.05, 0.07, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 1.0),
+    # an edge at ENTER_JUMP (0.035): the rf-voter's jump windows start there on the descent,
+    # so a bin straddling it would weight its two models' windows to different ends of it
+    edges=tuple(sorted({0.0, 0.005, 0.01, 0.015, 0.02, 0.03, 0.05, 0.07, 0.1, 0.15, 0.2, 0.25,
+                        0.3, 0.4, 1.0} | {ENTER_JUMP})),
 )
 
 # Quick rows are sized for >= ~0.3 s of timed work each (0.45-0.85 s measured on a 12-core VM),
 # so a start-up stall under load cannot swallow the difference wall(n + 1) - wall(1): the
 # full plan's 64^2 counts on 32^2 (lattice rows at least 4x shorter), more for the voter
 # (absorbed within ~1000 sweeps at 32^2, ~10 us per absorbed sweep) and the ordered HK
-# (O(N^2) per sweep: 16x cheaper at N = 32^2), and the rf-voter on 64^2 (at 32^2 it reaches
-# consensus, whose sweeps cost nothing, in ~20 ms; at 64^2 its 10^4 sweeps take ~0.85 s).
+# (O(N^2) per sweep: 16x cheaper at N = 32^2), and the rf-voter on 96^2 (at 32^2 it reaches
+# consensus, whose sweeps cost nothing, in ~20 ms; its 3000 sweeps take ~0.3 s at 96^2, and
+# consensus comes later than sweep 3000 there, while at 64^2 it comes at sweep 3493 for seed 1
+# and 3000 sweeps take only ~0.15 s).
 _QUICK_SWEEPS = {("voter", "default"): 50000, ("hk", "ordered"): 2400}
 
 QUICK = Plan(        # tiny sizes, for the test: seconds; the numbers mean nothing
@@ -240,7 +255,7 @@ QUICK = Plan(        # tiny sizes, for the test: seconds; the numbers mean nothi
     # 64^2 is the smallest lattice whose runs span several 8 KB writes (~0.3 s and ~2 s)
     speedup_side=64, speedup_seeds=(1,), cap=100_000,
     edges=(0.0, 0.05, 0.1, 0.2, 0.3, 1.0),
-    startup_runs=2, side_override={("rf-voter", "default", 32): 64},
+    startup_runs=2, side_override={("rf-voter", "default", 32): 96},
 )
 
 
@@ -398,7 +413,7 @@ def regimes(spans: Sequence[tuple[int, int]], switch: int | None, rf_rho: Sequen
     across it, jump after it. Within a sweep rho may cross a threshold the sweep-end records
     miss, so a sweep that ends above `leave` - `margin` makes the regime unknown from that sweep
     (the rf-voter may have gone back to direct), and a sweep that ends below `enter` proves the
-    jump regime again from the next sweep on (p = rho < 0.1 at that moment)."""
+    jump regime again from the next sweep on (rho < ENTER_JUMP at that moment)."""
     rho = np.asarray(rf_rho, float)
     known = np.zeros(len(rho), bool)            # sweep k (the interval (k-1, k]) surely jump
     if switch is not None:
@@ -654,7 +669,7 @@ def measure_speedup(odsp: Path, plan: Plan, runs_dir: Path, record_cost: float =
             v, r = runs["voter"], runs["rf-voter"]
             switch = switch_sweep(v.rho, r.rho)
             # rho moves within a sweep as much as between sweeps: 3 rms sweep-to-sweep steps
-            # below 0.2 count as possibly above it (the rf-voter may have left the jump regime)
+            # below the leave threshold count as possibly above it (the rf-voter may have left the jump regime)
             steps = np.diff(r.rho[switch:]) if switch is not None else np.array([])
             margin = 3.0 * float(np.sqrt(np.mean(steps ** 2))) if steps.size else 0.0
             v.windows = [w._replace(regime="voter", seed=seed) for w in v.windows]
@@ -921,8 +936,8 @@ def run_timing(out_dir: Path, odsp: Path, quick: bool = False, plan: Plan | None
         "the driver's ~8 KB buffer (~370 sweeps) stamped: windows between writes",
         "regime: the rf-voter's sampler in the window (direct until the first sweep where its "
         "rho differs from the voter's with the same seed, jump after it, unknown from a sweep "
-        "ending above 0.2 minus 3 rms sweep-to-sweep steps of rho until a sweep ends below "
-        "0.1); "
+        f"ending above {LEAVE_JUMP} minus 3 rms sweep-to-sweep steps of rho until a sweep ends below "
+        f"{ENTER_JUMP}); "
         f"windows per rf-voter label: {counts} (mixed and unknown are left out); the voter's "
         "windows are all used in every row",
         "per rho bin [rho_lo, rho_hi): windows, sweeps and seconds of each model (pooled over "

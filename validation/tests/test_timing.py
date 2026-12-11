@@ -93,13 +93,14 @@ def test_switch_and_regimes():
     spans = [(0, 4), (4, 6), (6, 7), (7, 8), (8, 9)]
     # before the switch: direct; across it: mixed; after it: jump, until rho goes back
     # above 0.2 (the rf-voter may have left the jump regime: unknown from there on)
-    assert regimes(spans, 5, rf) == ["direct", "mixed", "jump", "unknown", "unknown"]
+    assert regimes(spans, 5, rf, leave=0.2, enter=0.1) == [
+        "direct", "mixed", "jump", "unknown", "unknown"]
     assert regimes(spans, None, rf) == ["direct"] * 5
     # a margin below 0.2 covers excursions within a sweep, between the recorded sweep ends
-    assert regimes([(5, 6)], 5, rf, margin=0.15) == ["unknown"]
+    assert regimes([(5, 6)], 5, rf, leave=0.2, enter=0.1, margin=0.15) == ["unknown"]
     # back in the jump regime for sure once a sweep ends below 0.1: jump from the next sweep
     rf2 = rf + [0.09, 0.08, 0.07]
-    assert regimes([(8, 9), (9, 10), (10, 11), (11, 12)], 5, rf2) == [
+    assert regimes([(8, 9), (9, 10), (10, 11), (11, 12)], 5, rf2, leave=0.2, enter=0.1) == [
         "unknown", "unknown", "jump", "jump"]
 
 
@@ -226,3 +227,34 @@ def test_quick_throughput_survives_a_startup_stall(monkeypatch):
     # never fewer sweeps than the full plan's 64^2 rows, on a lattice 4x smaller
     for (model, variant, side), n in timing.QUICK.sweeps.items():
         assert n >= timing.FULL.sweeps[(model, variant, 64)], (model, variant)
+
+
+def test_jump_thresholds_match_the_cpp_defaults():
+    """The window labelling (regimes) and the speed-up bins use the rf-voter's regime
+    thresholds: they must be RejectionFreeVoterModel's compiled defaults, so a retune of the
+    header cannot silently desynchronise them."""
+    import re
+
+    import validation.timing as timing
+
+    text = (REPO / "include" / "RejectionFreeVoterModel.hpp").read_text(encoding="utf-8")
+    found = dict(re.findall(r"static\s+constexpr\s+double\s+(ENTER_JUMP_BELOW|LEAVE_JUMP_ABOVE)"
+                            r"\s*=\s*([0-9.eE+-]+)\s*;", text))
+    assert set(found) == {"ENTER_JUMP_BELOW", "LEAVE_JUMP_ABOVE"}
+    assert timing.ENTER_JUMP == float(found["ENTER_JUMP_BELOW"])
+    assert timing.LEAVE_JUMP == float(found["LEAVE_JUMP_ABOVE"])
+
+
+def test_full_speedup_bins_have_an_edge_at_the_entry_threshold():
+    """The full plan's rho bins have an edge at ENTER_JUMP: the rf-voter's jump windows begin
+    there on the descent, so no bin mixes its direct and jump windows across it; the edges are
+    strictly increasing from 0 to 1."""
+    import validation.timing as timing
+
+    edges = timing.FULL.edges
+    assert timing.ENTER_JUMP in edges and timing.LEAVE_JUMP in edges
+    assert edges[0] == 0.0 and edges[-1] == 1.0
+    assert all(a < b for a, b in zip(edges[:-1], edges[1:]))
+    # the short 64^2 rf-voter row is repeated as often as the voter row it mirrors
+    assert (timing.FULL.more_repeats[("rf-voter", "default", 64)]
+            == timing.FULL.more_repeats[("voter", "default", 64)])

@@ -401,6 +401,35 @@ TEST_CASE(rejection_free_voter_jump_regime_bookkeeping_on_irregular_graphs) {
     }
 }
 
+TEST_CASE(rejection_free_voter_jump_regime_bookkeeping_with_four_opinions) {
+    // Forced into the jump regime with q = 4 opinions on a 12x12 lattice, so a
+    // flipping node often has neighbours holding neither its old nor its new
+    // opinion: _flip_jumping must leave their a_j alone (those edges stay
+    // active). After every sweep the bookkeeping, W/N and the active links
+    // must match a recount, with active-link tracking on and off (off: Model
+    // scans, the rf-voter keeps its own count); the two runs share a seed and
+    // must stay identical.
+    std::mt19937 init(68);
+    const std::vector<int> states = create_balanced_opinions(144, 4, init);
+    std::mt19937 rng_on(69), rng_off(69);
+    RFVoter on (std::make_unique<RegularLattice<int>>(states, std::vector<int>{12, 12}), &rng_on,  true);
+    RFVoter off(std::make_unique<RegularLattice<int>>(states, std::vector<int>{12, 12}), &rng_off, false);
+    for (RFVoter* m : {&on, &off}) m->set_jump_thresholds(2.0, 2.0);
+    int sweeps_with_three = 0;   // sweeps that changed the state while >= 3 opinions coexisted
+    for (int s = 0; s < 150 && !on.is_consensus_reached(); ++s) {
+        const std::vector<int> before = on.get_graph().states();
+        const bool three = on.number_of_opinions() >= 3;
+        for (RFVoter* m : {&on, &off}) {
+            check_bookkeeping(*m, 1);
+            CHECK(m->in_jump_regime());
+            CHECK_NEAR(m->effective_update_probability(), effective_probability(m->get_graph()), 1e-12);
+        }
+        CHECK(on.get_graph().states() == off.get_graph().states());
+        if (three && on.get_graph().states() != before) ++sweeps_with_three;
+    }
+    CHECK(sweeps_with_three >= 30);
+}
+
 TEST_CASE(rejection_free_voter_direct_regime_draws_like_the_voter) {
     // While rho stays above the entry threshold the rf-voter IS the plain
     // voter: same draws from the same seed, so the same trajectory (with and

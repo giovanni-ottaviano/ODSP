@@ -1,9 +1,13 @@
 """The rejection-free voter model (--model rf-voter): an exact sampler of the node-update voter
 chain, so its consensus times must have the voter model's distribution. Both run on the same
-1D ring (where the rejection-free jump regime dominates) in single updates, so the jump
-regime's geometric waiting times are tested at full resolution. Each run has its own fixed
-seed: with one seed the rf-voter's direct regime draws exactly as the voter does, which would
-correlate the two means (a conservative but needless correlation)."""
+1D ring in single updates, so the jump regime's geometric waiting times are tested at full
+resolution. The rf-voter enters its jump regime below rho = 0.035 (RejectionFreeVoterModel::
+ENTER_JUMP_BELOW), on a ring of L sites with 2 domain walls (rho = 2/L) once L > 57: every
+scale's ring is larger, so the jump regime dominates (measured share of updates in it, random
+start to consensus, 200 runs: 88% at L = 64, 95% at L = 128; 0 at L = 32 or 48, which never
+enter it). Each run has its own fixed seed: with one seed the rf-voter's direct regime draws
+exactly as the voter does, which would correlate the two means (a conservative but needless
+correlation)."""
 
 from __future__ import annotations
 
@@ -21,9 +25,9 @@ from validation.core import Check, Run, job_hours
 
 NAME = "rfvoter"
 
-# (ring length L, replicas, block, threads) per scale
+# (ring length L, replicas, block, threads) per scale; L > 57 for the jump regime (docstring)
 SCALE = {
-    "smoke": (32, 200, None, 1),
+    "smoke": (64, 200, None, 1),
     "small": (128, 4000, 500, 1),
     "full": (256, 100000, 10000, 4),
 }

@@ -21,3 +21,15 @@ def test_rfvoter_runs_have_their_own_seeds():
         assert set(runs) == {"voter", "rfvoter"}
         assert runs["voter"].seed != runs["rfvoter"].seed
         assert runs["voter"].seed == 611                 # the voter's runs are unchanged
+
+
+def test_rfvoter_rings_reach_the_jump_regime():
+    """Every scale's ring is long enough that 2 domain walls (rho = 2/L) lie below the rf-voter's
+    entry threshold, so the check exercises its jump regime, not only its direct regime (which
+    is the voter's code)."""
+    from validation.models import rfvoter
+    from validation.timing import ENTER_JUMP
+
+    for scale in ("smoke", "small", "full"):
+        L = rfvoter.SCALE[scale][0]
+        assert 2 / L < ENTER_JUMP, (scale, L)

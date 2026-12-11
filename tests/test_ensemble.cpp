@@ -29,10 +29,26 @@ Ensemble<int>::ModelFactory complete_voter(std::size_t N, double f0) {
     };
 }
 
-Ensemble<int>::ModelFactory complete_rejection_free_voter(std::size_t N, double f0) {
-    return [N, f0](std::mt19937& rng) -> std::unique_ptr<Model<int>> {
+// forced_jump: thresholds above 1, so every update runs in the jump regime
+// (with the default thresholds these small systems spend almost all their
+// updates in the direct regime, i.e. in the plain voter's code).
+Ensemble<int>::ModelFactory complete_rejection_free_voter(std::size_t N, double f0, bool forced_jump = false) {
+    return [N, f0, forced_jump](std::mt19937& rng) -> std::unique_ptr<Model<int>> {
         auto g = std::make_unique<CompleteGraph<int>>(create_random_lattice(N, f0, rng));
-        return std::make_unique<RejectionFreeVoterModel<int>>(std::move(g), &rng, /*track_active_links=*/false);
+        auto m = std::make_unique<RejectionFreeVoterModel<int>>(std::move(g), &rng, /*track_active_links=*/false);
+        if (forced_jump) m->set_jump_thresholds(2.0, 2.0);
+        return m;
+    };
+}
+
+Ensemble<int>::ModelFactory lattice_rejection_free_voter_forced_jump(std::vector<int> dims) {
+    return [dims](std::mt19937& rng) -> std::unique_ptr<Model<int>> {
+        std::size_t n = 1;
+        for (int d : dims) n *= static_cast<std::size_t>(d);
+        auto g = std::make_unique<RegularLattice<int>>(create_random_lattice(n, 0.5, rng), dims);
+        auto m = std::make_unique<RejectionFreeVoterModel<int>>(std::move(g), &rng);
+        m->set_jump_thresholds(2.0, 2.0);
+        return m;
     };
 }
 
@@ -183,6 +199,27 @@ TEST_CASE(voter_update_schemes_conserve_their_weighted_magnetization) {
     CHECK_NEAR(res.exit_prob_up, 0.5, 4.0 * std::sqrt(0.25 / replicas));
 }
 
+TEST_CASE(rejection_free_voter_forced_jump_star_exit_probability) {
+    // As above, with the rf-voter forced into its jump regime: with the default
+    // thresholds the star never enters it (rho < 0.035 only at consensus), so
+    // only this variant tests the jump regime's node weights a_i / k_i on
+    // unequal degrees (weights a_i would pick the hub too often and bias it).
+    const std::size_t n = 10;
+    const int replicas = 4000;
+    auto rf_star = [n](std::mt19937& rng) -> std::unique_ptr<Model<int>> {
+        std::vector<int> states(n + 1, -1);
+        states[0] = 1;
+        auto m = std::make_unique<RejectionFreeVoterModel<int>>(
+            std::make_unique<AdjacencyGraph<int>>(states, star_edges(n)), &rng);
+        m->set_jump_thresholds(2.0, 2.0);
+        return m;
+    };
+    Ensemble<int> ens(rf_star, /*seed=*/702);
+    const auto res = ens.run(replicas, 1000000, true, /*threads=*/0);
+    CHECK(res.consensus_count == replicas);
+    CHECK_NEAR(res.exit_prob_up, 0.5, 4.0 * std::sqrt(0.25 / replicas));
+}
+
 // ------------------------------------------------------ rejection-free voter
 
 TEST_CASE(rejection_free_voter_matches_exact_consensus_time) {
@@ -197,11 +234,41 @@ TEST_CASE(rejection_free_voter_matches_exact_consensus_time) {
     CHECK_NEAR(res.exit_prob_up, 0.5, 4.0 * std::sqrt(0.25 / replicas));
 }
 
+TEST_CASE(rejection_free_voter_forced_jump_matches_exact_consensus_time) {
+    // The same, forced into the jump regime: with the default thresholds the
+    // run above jumps only at minority 1 (~2% of its updates), so this is the
+    // test of the geometric waiting times against an exact result.
+    const int N = 64, replicas = 3000;
+    Ensemble<int> ens(complete_rejection_free_voter(N, 0.5, /*forced_jump=*/true), /*seed=*/802);
+    const auto res = ens.run(replicas, /*max_steps=*/100000000LL, /*use_mc_steps=*/false, /*threads=*/0);
+    CHECK(res.consensus_count == replicas);
+    const double exact = exact_mean_updates_to_consensus(N, N / 2);
+    const double se = res.stddev_consensus_time / std::sqrt(static_cast<double>(replicas));
+    CHECK_NEAR(res.mean_consensus_time, exact, 4.0 * se);
+    CHECK_NEAR(res.exit_prob_up, 0.5, 4.0 * std::sqrt(0.25 / replicas));
+}
+
 TEST_CASE(rejection_free_voter_matches_plain_voter_on_lattice) {
     // No closed form on a lattice: compare the two algorithms statistically.
     const int replicas = 2000;
     Ensemble<int> plain(lattice_model<VoterModel<int>>({8, 8}), /*seed=*/900);
     Ensemble<int> fast (lattice_model<RejectionFreeVoterModel<int>>({8, 8}), /*seed=*/901);
+    const auto a = plain.run(replicas, 1000000, true, /*threads=*/0);
+    const auto b = fast.run(replicas, 1000000, true, /*threads=*/0);
+    CHECK(a.consensus_count == replicas);
+    CHECK(b.consensus_count == replicas);
+    const double se = std::sqrt((a.stddev_consensus_time * a.stddev_consensus_time
+                               + b.stddev_consensus_time * b.stddev_consensus_time) / replicas);
+    CHECK_NEAR(b.mean_consensus_time, a.mean_consensus_time, 4.0 * se);
+    CHECK_NEAR(b.exit_prob_up, a.exit_prob_up, 4.0 * std::sqrt(0.5 / replicas));
+}
+
+TEST_CASE(rejection_free_voter_forced_jump_matches_plain_voter_on_lattice) {
+    // The same, forced into the jump regime (with the default thresholds the
+    // run above jumps only for an isolated minority site, ~2% of its updates).
+    const int replicas = 2000;
+    Ensemble<int> plain(lattice_model<VoterModel<int>>({8, 8}), /*seed=*/902);
+    Ensemble<int> fast (lattice_rejection_free_voter_forced_jump({8, 8}), /*seed=*/903);
     const auto a = plain.run(replicas, 1000000, true, /*threads=*/0);
     const auto b = fast.run(replicas, 1000000, true, /*threads=*/0);
     CHECK(a.consensus_count == replicas);

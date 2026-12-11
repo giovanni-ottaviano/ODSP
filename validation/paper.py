@@ -1050,6 +1050,9 @@ def speedup_table(path: Path, scale: str = "full") -> str:
     n_seeds = len(re.findall(r"\d+", seeds.group(1))) if seeds else None
     bins = header.get("per rho bin [rho_lo, rho_hi)", "")
     nan_rule = re.search(r"NaN: ([^)]*)\)", bins)
+    # the jump regime's thresholds on rho, as the run that wrote the CSV labelled its windows
+    band = re.search(r"ending above ([\d.]+) minus .*? ends below ([\d.]+)",
+                     header.get("regime", ""))
     caption = (
         r"Speed-up of the rejection-free voter (rf-voter) over the voter: the voter's wall time "
         r"per sweep divided by the rf-voter's over the same window of the active-link density "
@@ -1058,10 +1061,12 @@ def speedup_table(path: Path, scale: str = "full") -> str:
         + (rf" on a periodic ${lattice.group(1)}\times{lattice.group(2)}$ lattice" if lattice
            else "")
         + (f", one run per model and seed, {n_seeds} seeds" if n_seeds else "")
-        + r". Regimes of the rf-voter's sampler: direct (plain attempts with extra bookkeeping, "
+        + r". Regimes of the rf-voter's sampler: direct (plain attempts, drawn as the voter's, "
         r"until its trajectory first differs from the voter's with the same seed) and jump "
-        r"(rejection-free jumps to the next effective update, after that). Error: cluster "
-        r"bootstrap over seeds; -- "
+        r"(rejection-free jumps to the next effective update, after that"
+        + (rf"; entered when $\rho$ falls below {band.group(2)} and left when it exceeds "
+           rf"{band.group(1)}" if band else "")
+        + r"). Error: cluster bootstrap over seeds; -- "
         + (f"where the bin has {escape(nan_rule.group(1))}" if nan_rule else "where not available")
         + r". Seeds: the seeds in which both models visit the bin; the low-$\rho$ bins rest on "
         r"few seeds and short windows, so quote them as an order of magnitude. "

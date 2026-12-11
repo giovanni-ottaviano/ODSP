@@ -157,12 +157,18 @@ TEST_CASE(voter_consensus_time_from_distinct_opinions) {
     // dual to N coalescing random walkers: with k lineages left an update
     // merges two of them with probability k (k-1) / (N (N-1)), so the mean
     // number of updates to consensus is N (N-1) sum_{k=2..N} 1/(k(k-1)) = (N-1)^2.
+    // Algorithms: the voter, the rf-voter (with its default thresholds it
+    // never jumps here: the smallest non-consensus rho is 0.067) and the
+    // rf-voter forced into its jump regime, whose flips then often meet
+    // neighbours holding neither the old nor the new opinion.
     const int N = 30, replicas = 3000;
-    for (int algorithm = 0; algorithm < 2; ++algorithm) {
+    for (int algorithm = 0; algorithm < 3; ++algorithm) {
         Ensemble<int> ens([algorithm](std::mt19937& rng) -> std::unique_ptr<Model<int>> {
             auto g = std::make_unique<CompleteGraph<int>>(create_distinct_opinions(N));
             if (algorithm == 0) return std::make_unique<VoterModel<int>>(std::move(g), &rng);
-            return std::make_unique<RejectionFreeVoterModel<int>>(std::move(g), &rng);
+            auto m = std::make_unique<RejectionFreeVoterModel<int>>(std::move(g), &rng);
+            if (algorithm == 2) m->set_jump_thresholds(2.0, 2.0);
+            return m;
         }, /*seed=*/5 + algorithm);
         const auto res = ens.run(replicas, 100000000LL, /*use_mc_steps=*/false, /*threads=*/0);
         CHECK(res.consensus_count == replicas);

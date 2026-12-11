@@ -285,8 +285,9 @@ transitions). Open items found along the way:
 - ~~**rf-voter performance (S–M).**~~ Done 2026-12-10: the direct regime is the plain
   voter (same draws, no bookkeeping), the jump regime is entered below rho = 0.05 and
   left above 0.075 (break-even benchmark on 1D/2D/3D lattices, cluster node; header comment updated).
-  Rerun the timing stage on the cluster to replace the published speed-up (measured at
-  48997bb), and the rfvoter check, since the random stream after a switch changed.
+  Timing stage and rfvoter check rerun on the cluster 2026-12-11 (git b8fe8dc): direct
+  regime 1.03-1.05x the voter, jump regime 1.8x at rho 0.05-0.07 up to ~33x below 0.005;
+  rfvoter ratio 1.0001 +- 0.0043; Tables 2 and 3 regenerated.
 - ~~**`length` observable bias (S).**~~ Done 2026-12-08: ensemble time series
   and `--correlation` curves use the ensemble-centred G(r) =
   (<P_same(r)> - sum_k <p_k>^2) / (1 - sum_k <p_k>^2) (Pearson about the

@@ -675,3 +675,15 @@ def test_table_stage_refuses_a_bad_summary(tmp_path, content):
 def test_table_stage_without_summary(tmp_path):
     assert campaign.main(["table", "--scale", "smoke", "--root", str(tmp_path)]) == 1
     assert "FAILED" in (tmp_path / "smoke" / "log.txt").read_text()
+
+
+def test_speedup_cell_without_error_keeps_three_significant_figures():
+    """A bin without an error bar (too few windows or seeds) still shows how far the speed-up is
+    from 1: three significant figures, trailing zeros kept (1.03, not 1; 1.00, not 1)."""
+    from validation.paper import _speedup_cell
+    assert _speedup_cell("1.0296628", "nan") == r"$1.03\pm{}$--"
+    assert _speedup_cell("1.0001", "") == r"$1.00\pm{}$--"
+    assert _speedup_cell("32.6038964", "nan") == r"$32.6\pm{}$--"
+    assert _speedup_cell("7.81482828", "nan") == r"$7.81\pm{}$--"
+    assert _speedup_cell("123.4", "nan") == r"$123\pm{}$--"
+    assert _speedup_cell("nan", "nan") == "--"

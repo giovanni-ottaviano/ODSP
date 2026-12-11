@@ -73,12 +73,12 @@ after it `jump`, except that a sweep ending above the leave threshold minus a ma
 sweep-to-sweep steps of rho, for excursions within a sweep) makes the regime `unknown` (the
 rf-voter may have gone back to direct) until a sweep ends below the enter threshold, which
 proves the jump regime again from the next sweep; mixed and unknown windows are counted but
-left out of the table. (The speed-up published before this change, from the cluster run at git
-48997bb with thresholds 0.1 / 0.2 on the effective-update probability, found the old direct
-regime ~15% slower than the voter (speed-up 0.86), the old jump regime 1.4-1.7x slower at rho
-0.1-0.2 (0.71 and 0.60), already faster below rho 0.1 (1.02 at [0.07, 0.1), 1.4 at [0.05,
-0.07)) and ~10x faster at [0.005, 0.01); an earlier run on the laptop above had given ~30% and
-~2x.)
+left out of the table. (On the cluster, git b8fe8dc, 2026-12-11: direct 1.03-1.05x the voter
+from rho 0.05 to 0.2, jump 1.8 at [0.05, 0.07) rising to 12 at [0.005, 0.01) and 33 below
+0.005. Before the speed fix, at git 48997bb with thresholds 0.1 / 0.2 on the effective-update
+probability, the old direct regime was ~15% slower than the voter (0.86), the old jump regime
+1.4-1.7x slower at rho 0.1-0.2 (0.71 and 0.60), 1.4 at [0.05, 0.07) and ~10 at
+[0.005, 0.01).)
 
 Binning and errors. The windows of all seeds are binned by rho (`edges`), the rf-voter's
 separately per regime, the voter's all together (it has one sampler); in each bin seconds per

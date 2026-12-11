@@ -368,21 +368,21 @@ laptop core (Intel Core Ultra 7 265H): ~4 min of throughput and ~2.5 min of spee
   over the rf-voter's in each bin, with a cluster-bootstrap error over seeds (`speedup_err`;
   none with fewer than 5 windows or 2 seeds in the bin), the
   range over seeds and the share of the time spent recording ρ (`record_share`, which biases
-  the lowest bins low). The published `timing_speedup.csv` (cluster run, Xeon E5-2643 v4, git
-  48997bb) predates the rf-voter's speed fix (2026-12-10). There the direct regime took
-  ~15% more time per sweep than the voter (speed-up 0.86), and the jump regime, entered when ρ
-  first dipped below 0.1 and kept until ρ exceeded 0.2, was 1.4–1.7x slower than the voter at
-  ρ = 0.1–0.2 (speed-up 0.71 at [0.1, 0.15), 0.60 at [0.15, 0.2)); it was already faster below
-  ρ = 0.1 (1.02 at [0.07, 0.1), 1.4 at [0.05, 0.07), 2.0 at [0.03, 0.05)) and reached ≈ 10 at
-  [0.005, 0.01) and 24 at [0, 0.005) (ranges over seeds 8.8–10.5 and 22.6–40.8 respectively;
-  the lowest windows last only a few ms and come from few seeds, so these bins carry ±30–50%
-  per seed and get no `speedup_err`: quote them as an order of magnitude). A first local run
-  on a laptop had given ~30% (0.77) and ~2x (0.45). Since the fix the direct regime draws
-  exactly as the voter and costs 0–10% less per sweep in 1D/2D and 0–14% in 3D, more as
-  ρ → 0 (~19% in 2D, ~27% in 3D), and the jump regime is entered below ρ = 0.05 and left
-  above ρ = 0.075: expect speed-up ≈ 1 (direct regime) down to ρ ≈ 0.05, where the jump
-  regime starts on the descent, and jump-regime gains below it; the timing stage must be rerun
-  on the cluster to replace these numbers. `results/timing_runs/` keeps each run's windows.
+  the lowest bins low). The current `timing_speedup.csv` (cluster run, Xeon E5-2643 v4, git
+  b8fe8dc, 2026-12-11; jump regime entered below ρ = 0.05 and left above ρ = 0.075): the
+  direct regime, which draws exactly as the voter, is 1.03–1.05x the voter's speed in every
+  bin from ρ = 0.05 to 0.2; the jump regime gives 1.8 at [0.05, 0.07), 2.4 at [0.03, 0.05),
+  3.8 at [0.02, 0.03), 5.3 at [0.015, 0.02), 7.8 at [0.01, 0.015), 12 at [0.005, 0.01) and
+  33 at [0, 0.005) (ranges over seeds 10.9–19.3 and 22.6–58.5 for the last two; the lowest
+  windows last only a few ms and come from few seeds, so these bins carry ±30–50% per seed
+  and some get no `speedup_err`: quote them as an order of magnitude). The throughput rows
+  agree: at 64² and 1000² the rf-voter runs at the voter's speed (8600 sweeps/s both; 12.4
+  against 12.2). Before the speed fix (2026-12-10; cluster run at git 48997bb, thresholds
+  0.1 / 0.2 on the effective-update probability) the direct regime was ~15% slower than the
+  voter (0.86), the jump regime 1.4–1.7x slower at ρ = 0.1–0.2 (0.71, 0.60), 1.4 at
+  [0.05, 0.07), ≈ 10 at [0.005, 0.01) and 24 at [0, 0.005), and the rf-voter's throughput
+  rows ran at 6400 against 8700 sweeps/s (64²) and 8.5 against 12 (1000²).
+  `results/timing_runs/` keeps each run's windows.
   - *Thresholds.* `ENTER_JUMP_BELOW` = 0.05 and `LEAVE_JUMP_ABOVE` = 0.075
     (`include/RejectionFreeVoterModel.hpp`) follow the rule of `benchmarks/rfvoter_breakeven.py`
     (leave = the smallest break-even rounded down to a multiple of 0.005, enter = 0.7 × leave

@@ -1024,7 +1024,10 @@ def _speedup_cell(value: str, error: str) -> str:
     if not math.isfinite(v):
         return "--"
     if not math.isfinite(e) or e <= 0:
-        return rf"${_sig(v, 2)}\pm{{}}$--"
+        # no error bar: three significant figures, trailing zeros kept, so a bin near 1 still
+        # shows its distance from 1 (1.03, not 1)
+        text = f"{v:#.3g}"
+        return rf"${text.rstrip('.') if 'e' not in text else _sig(v, 3)}\pm{{}}$--"
     vs, es, _ = _pair(v, e)
     return rf"${vs}\pm{es}$"
 
